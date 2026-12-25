@@ -1,5 +1,6 @@
 // Domain: local-route
 // 入出力の無い部品と、相手が壊した値の扱い。
+#include "link/link.hpp"
 #include "local/handshake.hpp"
 #include "local/offer.hpp"
 #include "local/region.hpp"
@@ -15,6 +16,7 @@
 #include <memory>
 #include <random>
 #include <thread>
+#include <utility>
 
 using namespace celeritas;
 using namespace celeritas::detail;
@@ -30,6 +32,36 @@ struct Ring {
     std::unique_ptr<RingControl> control = std::make_unique<RingControl>();
     RingWriter writer;
     RingReader reader;
+};
+
+/** 送ったフレームと、頼まれた時間待ちを控えるだけの経路。時間は試験が進める。 */
+struct PaperRoute : ByteRoute {
+    void start(std::shared_ptr<RouteSink> sink) override { to = std::move(sink); }
+    bool write(std::string_view head, std::string_view body) override {
+        written.append(head).append(body);
+        return true;
+    }
+    void shut(const std::string& reason) override {
+        if (const auto sink = std::exchange(to, nullptr)) sink->on_closed(reason);
+    }
+    std::size_t buffered() const override { return 0; }
+    void post(std::function<void()> task) override { task(); }
+    void after(std::chrono::milliseconds /*delay*/, std::function<void()> task) override {
+        due = std::move(task);
+    }
+    Route route() const override { return Route::Local; }
+
+    /** 頼まれた時間が過ぎたことにする。 */
+    void pass() {
+        std::this_thread::sleep_for(2ms);
+        std::exchange(due, nullptr)();
+    }
+    /** 前に見てから送られたフレーム。 */
+    std::string sent() { return std::exchange(written, {}); }
+
+    std::shared_ptr<RouteSink> to;
+    std::string written;
+    std::function<void()> due;
 };
 char at(std::uint64_t place) { return static_cast<char>((place * 31 + (place >> 8)) & 0xff); }
 } // namespace
@@ -157,13 +189,20 @@ TEST_CASE("only wss urls are dialed") {
 }
 
 TEST_CASE("deadlines come in the order of their times, and cancelled ones do not") {
-    Deadlines deadlines;
     Notes notes;
+    std::atomic<bool> all_added = false;
+    Deadlines deadlines;
+    const OnExit release([&all_added] { all_added = true; });
     const auto now = std::chrono::steady_clock::now();
-    deadlines.add(now + 60ms, [&notes] { notes.add("late"); });
-    const auto cancelled = deadlines.add(now + 40ms, [&notes] { notes.add("cancelled"); });
-    deadlines.add(now + 20ms, [&notes] { notes.add("early"); });
+    // 全部を入れ終わるまで、最初の 1 つで止めておく
+    deadlines.add(now, [&all_added] {
+        while (!all_added) std::this_thread::sleep_for(1ms);
+    });
+    deadlines.add(now + 3ms, [&notes] { notes.add("late"); });
+    const auto cancelled = deadlines.add(now + 2ms, [&notes] { notes.add("cancelled"); });
+    deadlines.add(now + 1ms, [&notes] { notes.add("early"); });
     deadlines.cancel(cancelled);
+    all_added = true;
     CHECK_EQ(notes.next(), "early"s);
     CHECK_EQ(notes.next(), "late"s);
     deadlines.add(now + 1h, [&notes] { notes.add("never"); });
@@ -171,6 +210,45 @@ TEST_CASE("deadlines come in the order of their times, and cancelled ones do not
     deadlines.add(now, [&notes] { notes.add("never"); });
     std::this_thread::sleep_for(20ms);
     CHECK(notes.quiet());
+}
+
+TEST_CASE("a peer that stops answering pings is cut, and one that answers is kept") {
+    using Kind = portus::ServiceFrameKind;
+    std::string closed;
+    const auto answering = std::make_shared<PaperRoute>();
+    const auto silent = std::make_shared<PaperRoute>();
+    // 経路と Link は互いを持つので、閉じて離す
+    const OnExit shut([&] {
+        answering->shut("終わり");
+        silent->shut("終わり");
+    });
+    const auto open = [&closed](const std::shared_ptr<PaperRoute>& route, auto pong_timeout) {
+        const auto link = std::make_shared<Link>(
+            route, PeerIdentity{},
+            ConnectionLimits{.ping_interval = 1ms, .pong_timeout = pong_timeout});
+        link->open({.frame = {}, .drained = {}, .closed = [&closed](const std::string& reason) {
+                        closed = reason;
+                    }});
+        return link;
+    };
+    const auto kept = open(answering, 1h);
+    for (std::uint32_t round = 1; round <= 3; ++round) {
+        answering->pass();
+        CHECK_EQ(answering->sent(), frame_head(Kind::ping, round, 0));
+        answering->to->on_bytes(frame_head(Kind::pong, round, 0));
+    }
+    // 相手の ping には、同じ番号で返す
+    answering->to->on_bytes(frame_head(Kind::ping, 77, 0));
+    CHECK_EQ(answering->sent(), frame_head(Kind::pong, 77, 0));
+    CHECK_EQ(closed, ""s);
+
+    const auto cut = open(silent, 1ms);
+    silent->pass();
+    CHECK_EQ(silent->sent(), frame_head(Kind::ping, 1, 0));
+    silent->to->on_bytes(frame_head(Kind::pong, 9, 0)); // 番号の違う pong は数えない
+    CHECK_EQ(closed, ""s);
+    silent->pass();
+    CHECK_EQ(closed, "pong が返らない"s);
 }
 
 TEST_CASE("workers run everything they took, also while stopping") {
@@ -191,11 +269,11 @@ TEST_CASE("workers run everything they took, also while stopping") {
 TEST_CASE("a slow job does not hold back the others") {
     std::atomic<bool> let_go = false;
     std::atomic<bool> second = false;
-    Workers workers(2, 100, 50us); // 先に壊れて、仕事が終わるのを待つ
+    Workers workers(2, 100, 50us); // 壊れるときに、仕事が終わるのを待つ
+    const OnExit release([&let_go] { let_go = true; });
     CHECK(workers.submit([&] {
         while (!let_go) std::this_thread::sleep_for(1ms);
     }));
     CHECK(workers.submit([&] { second = true; }));
     CHECK(eventually([&] { return second.load(); }));
-    let_go = true;
 }

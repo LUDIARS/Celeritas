@@ -12,7 +12,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        load: ["4 32", "4 48", "4 72"]
+        include:
+          - { test: node, load: "4 48", wanted: "too many unanswered" }
+          - { test: node, load: "4 48", wanted: "quiet connection" }
+          - { test: node, load: "4 72", wanted: "too many unanswered" }
+          - { test: node, load: "4 72", wanted: "quiet connection" }
+          - { test: node, load: "1 16", wanted: "" }
+          - { test: node, load: "24 0", wanted: "" }
+          - { test: chain, load: "2 16", wanted: "" }
+          - { test: chain, load: "24 0", wanted: "" }
+          - { test: screen, load: "2 32", wanted: "" }
+          - { test: process, load: "2 16", wanted: "killed" }
+          - { test: unit, load: "2 32", wanted: "" }
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -24,11 +35,10 @@ jobs:
         shell: bash
         run: |
           cmake -S . -B build "-DCELERITAS_LORICA_DIR=$(pwd -W)/.ci/lorica"
-          cmake --build build --config Release --parallel --target celeritas_node_test
+          cmake --build build --config Release --parallel --target celeritas_${{ matrix.test }}_test
       - name: Stress
         shell: bash
         run: |
           export PATH="$PWD/build/lorica/Release:$PATH"
-          exe="$(find build -name 'celeritas_node_test.exe' | head -1)"
-          python stress.py "$exe" ${{ matrix.load }} 180 "too many unanswered"
-          python stress.py "$exe" ${{ matrix.load }} 180 "quiet connection"
+          exe="$(find build -name 'celeritas_${{ matrix.test }}_test.exe' | head -1)"
+          python stress.py "$exe" ${{ matrix.load }} 240 "${{ matrix.wanted }}"

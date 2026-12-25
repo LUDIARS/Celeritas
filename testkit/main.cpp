@@ -29,6 +29,8 @@ int main(int argc, char** argv) {
     for (const auto& test : celeritas::test::cases()) {
         if (!test.name.contains(wanted)) continue;
         ++ran;
+        // 終わらない試験は外から止められるので、名前を先に出しておく
+        std::cout << "# " << test.name << std::endl;
         const auto from = std::chrono::steady_clock::now();
         std::string problem;
         try {

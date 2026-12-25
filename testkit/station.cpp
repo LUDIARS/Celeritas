@@ -1,8 +1,6 @@
 // Domain: verification
 #include "station.hpp"
 
-#include <iostream>
-
 #include <portus/env.hpp>
 #include <portus/id.hpp>
 
@@ -86,33 +84,38 @@ std::string key_of(const std::string& service) {
 }
 std::string local_name_of(const std::string& service) { return service + "-" + run_id(); }
 
-void Notes::add(std::string line) {
-    const std::lock_guard lock(mutex_);
-    lines_.push_back(std::move(line));
-    changed_.notify_all();
+void Notes::add(std::string line) const {
+    const std::lock_guard lock(state_->mutex);
+    state_->lines.push_back(std::move(line));
+    state_->changed.notify_all();
 }
-std::string Notes::next(std::chrono::milliseconds wait) {
-    std::unique_lock lock(mutex_);
-    if (!changed_.wait_for(lock, wait, [this] { return !lines_.empty(); })) return "nothing";
-    auto out = std::move(lines_.front());
-    lines_.pop_front();
+std::string Notes::next() const {
+    std::unique_lock lock(state_->mutex);
+    if (!state_->changed.wait_for(lock, kUntilItComes, [this] { return !state_->lines.empty(); }))
+        return "nothing";
+    auto out = std::move(state_->lines.front());
+    state_->lines.pop_front();
     return out;
 }
-std::string Notes::until(const std::string& start) {
+std::string Notes::until(const std::string& start) const {
     for (;;) {
         auto line = next();
         if (line == "nothing" || line.starts_with(start)) return line;
     }
 }
-bool Notes::quiet() {
-    const std::lock_guard lock(mutex_);
-    return lines_.empty();
+bool Notes::quiet() const {
+    const std::lock_guard lock(state_->mutex);
+    return state_->lines.empty();
 }
 
 Station::Station(const std::string& service, std::vector<std::string> known) {
     options.service = service;
     options.identity = identity_of(service);
     options.local_name = local_name_of(service);
+    // 時間切れを確かめる試験だけが、自分で短くする
+    options.connect_timeout = kUntilItComes;
+    options.connection.handshake_timeout = kUntilItComes;
+    options.connection.pong_timeout = kUntilItComes;
     std::map<std::string, std::string> keys;
     for (const auto& name : known) keys.emplace(key_of(name), name);
     options.peer_check = [this, keys](const PeerKey& key) -> std::optional<std::string> {
@@ -197,10 +200,9 @@ std::string line_of(const Answer& answer) {
     if (answer.refused)
         return "refused " + std::to_string(answer.refused->code) +
                (answer.refused->retryable ? " retryable" : "");
-    std::cout << "    (" << to_string(answer.lost) << ": " << answer.reason << ")" << std::endl;
     return std::string(to_string(answer.lost));
 }
-Events told(Notes& notes, std::string name) {
+Events told(const Notes& notes, std::string name) {
     if (!name.empty()) name += " ";
     // 中身の last が真なら終わり
     const auto read = [](const Json& body) {
@@ -208,26 +210,26 @@ Events told(Notes& notes, std::string name) {
                                                                       : Next::Pending;
     };
     return {.response =
-                [&notes, name, read](const Json& body) {
+                [notes, name, read](const Json& body) {
                     notes.add(name + "response " + body.dump());
                     return read(body);
                 },
             .error =
-                [&notes, name](const Refused& refused) {
+                [notes, name](const Refused& refused) {
                     notes.add(name + "refused " + std::to_string(refused.code));
                 },
             .push =
-                [&notes, name, read](const Json& body) {
+                [notes, name, read](const Json& body) {
                     notes.add(name + "push " + body.dump());
                     return read(body);
                 },
             .lost =
-                [&notes, name](Lost lost, const std::string&) {
+                [notes, name](Lost lost, const std::string&) {
                     notes.add(name + "lost " + std::string(to_string(lost)));
                 }};
 }
-bool eventually(const std::function<bool()>& condition, std::chrono::milliseconds wait) {
-    const auto until = std::chrono::steady_clock::now() + wait;
+bool eventually(const std::function<bool()>& condition) {
+    const auto until = std::chrono::steady_clock::now() + kUntilItComes;
     while (!condition()) {
         if (std::chrono::steady_clock::now() > until) return false;
         std::this_thread::sleep_for(1ms);

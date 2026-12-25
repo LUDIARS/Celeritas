@@ -249,9 +249,12 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
     }
     /** 期限が過ぎた。つなぐのを待つ間の要求は、取り下げれば届いていないと言い切れる。 */
     void give_up(Id id, Waiting& chain, const std::optional<Peer::Ticket>& last) {
-        const bool never_left = last && peer.forget(*last);
+        const auto state = last ? peer.forget(*last) : Forgotten::Settled;
         const std::lock_guard lock(chain.mutex);
-        const bool may_have_left = chain.arrived || (chain.asking && !never_left);
+        // 結果が、別の糸からこちらへ向かっている。受け取ると ticker が起きて、またここへ来る
+        if (chain.asking && state == Forgotten::Settled) return;
+        const bool may_have_left =
+            chain.arrived || (chain.asking && state == Forgotten::MayHaveLeft);
         end(id, chain, may_have_left ? ChainEnd::Unknown : ChainEnd::NotSent);
     }
     static void plan(Waiting& chain, Ask ask, std::int64_t at) {

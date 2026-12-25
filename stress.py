@@ -12,7 +12,7 @@ def main():
         while time.time() < until:
             k += 1; env = dict(os.environ, CELERITAS_TEST_RUN=f"r{os.getpid()}-{n}-{k}")
             began = time.strftime('%H:%M:%S')
-            try: p = subprocess.run([exe, *wanted], env=env, capture_output=True, timeout=240); text = p.stdout.decode('utf-8', 'replace'); rc = p.returncode
+            try: p = subprocess.run([exe, *wanted], env=env, capture_output=True, timeout=900); text = p.stdout.decode('utf-8', 'replace'); rc = p.returncode
             except subprocess.TimeoutExpired as e: text = (e.stdout or b'').decode('utf-8', 'replace') + '\nHUNG'; rc = 'hung'
             with lock:
                 runs[0] += 1

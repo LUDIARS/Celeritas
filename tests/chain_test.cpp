@@ -28,7 +28,7 @@ portus::ChainOperation declared() {
     out.operation = kScene;
     out.root_name = "scene-structure";
     out.wait_ms = 100;
-    out.timeout_ms = 60000;
+    out.timeout_ms = kUntilItComes.count();
     out.cancellable = true;
     out.read_only = true;
     return out;
@@ -81,7 +81,7 @@ struct Provider {
     void cut() {
         station.accepts = false;
         station.node->recheck_peers();
-        std::this_thread::sleep_for(50ms);
+        CHECK(eventually([this] { return !station.to("alpha").route(); }));
         station.accepts = true;
     }
     void add(const std::string& name, const ChainKey& key = kKey) {
@@ -126,7 +126,8 @@ ChainRequest scene_request(std::string subject = {}) {
     out.operation = kScene;
     out.params = Json::object({{"scene", "s1"}});
     out.context.chain = kKey.chain;
-    out.timing = {.wait_ms = 100, .timeout_ms = 60000, .margin_ms = 5000};
+    out.timing = {
+        .wait_ms = 100, .timeout_ms = kUntilItComes.count(), .margin_ms = kUntilItComes.count()};
     out.credentials = [subject](std::uint16_t) {
         return ChainCredentials{.service_auth = kServiceSecret, .subject_auth = subject};
     };
@@ -139,35 +140,45 @@ std::string line_of(const portus::ChainCall& call) {
         out += " " + unit + "=" + portus::to_string(row.status);
     return out;
 }
-ChainEvents watch(Notes& notes) {
+ChainEvents watch(const Notes& notes) {
     return {
-        .advanced = [&notes](
+        .advanced = [notes](
                         const portus::ChainCall& call,
                         const portus::ChainEnvelope&) { notes.add("advanced" + line_of(call)); },
         .ended =
-            [&notes](const portus::ChainCall& call, ChainEnd end,
-                     const std::optional<Refused>& refused) {
+            [notes](const portus::ChainCall& call, ChainEnd end,
+                    const std::optional<Refused>& refused) {
                 notes.add("ended " + std::string(to_string(end)) + " " +
                           portus::to_string(call.state()) +
                           (refused ? " " + std::to_string(refused->code) : "") +
                           (call.data() ? " " + call.data()->dump() : ""));
             },
         .cancel_answered =
-            [&notes](const std::optional<portus::CancelChainReply>& reply,
-                     const std::optional<Refused>& refused) {
+            [notes](const std::optional<portus::CancelChainReply>& reply,
+                    const std::optional<Refused>& refused) {
                 notes.add("cancel " + (reply ? std::string(portus::to_string(reply->disposition))
                                              : "refused " + std::to_string(refused->code)));
             }};
 }
+/** 最初の知らせ。begin が進む前に規定時間が過ぎると、受け付けただけの封筒が先に来る。 */
+std::string started(const Notes& notes) {
+    for (;;) {
+        auto line = notes.next();
+        if (line != "advanced 1=accepted") return line;
+    }
+}
 ChainClientOptions quick() {
-    return {.first_retry_ms = 20, .longest_retry_ms = 200, .give_up_ms = 60000, .now_ms = {}};
+    return {.first_retry_ms = 20,
+            .longest_retry_ms = 200,
+            .give_up_ms = kUntilItComes.count(),
+            .now_ms = {}};
 }
 
 } // namespace
 
 ROUTE_CASE("a chain that ends in time is answered once", route) {
     Provider provider(route);
-    provider.declaration.wait_ms = 10000;
+    provider.declaration.wait_ms = kUntilItComes.count();
     provider.begin = [&provider](const ChainKey& key, const Request& request) {
         provider.chains->advance(key, [&](ChainTree& tree, std::int64_t now) {
             (void)tree.start(key.call, now);
@@ -193,7 +204,7 @@ ROUTE_CASE("a chain over its wait time answers pending, and the rest is pushed",
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
     provider.done("1.1");
     CHECK_EQ(notes.next(), "advanced 1=running 1.1=succeeded"s);
     provider.add("details"); // 開始だけの変化も、少し遅れて届く
@@ -212,7 +223,7 @@ ROUTE_CASE("after a cut the client reads the rest of the chain, and nothing runs
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
     CHECK_EQ(provider.notes.next(), "begin c-81"s);
     for (int round = 2; round < 5; ++round) {
         provider.cut();
@@ -237,9 +248,9 @@ ROUTE_CASE("the same request joins the running chain, and other content is a con
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(), watch(first));
-    CHECK_EQ(first.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(first), "advanced 1=running 1.1=running"s);
     chains.start(scene_request(), watch(second));
-    CHECK_EQ(second.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(second), "advanced 1=running 1.1=running"s);
     auto changed = scene_request();
     changed.params = Json::object({{"scene", "s2"}});
     chains.start(std::move(changed), watch(other));
@@ -271,7 +282,7 @@ ROUTE_CASE("what the service does not allow is refused before anything starts", 
                                        .service_auth = kServiceSecret,
                                        .subject_auth = {},
                                        .params = cbor(Json::object({{"scene", "s1"}}))},
-                                      10s);
+                                      kUntilItComes);
     CHECK(raw.refused && raw.refused->code == 0x0403); // ctx が無い
     CHECK(provider.notes.quiet());
 }
@@ -283,14 +294,14 @@ ROUTE_CASE("ReadChain and CancelChain do not tell others that a chain exists", r
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(kPersonSecret), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
     const auto ask_code = [&](std::uint16_t operation, const Json& params) {
         const auto answer = client.peer.call({.operation = operation,
                                               .contract_version = 1,
                                               .service_auth = kServiceSecret,
                                               .subject_auth = {},
                                               .params = cbor(params)},
-                                             10s);
+                                             kUntilItComes);
         return answer.refused ? answer.refused->code : 0;
     };
     // 同じサービスでも、利用者が違う
@@ -346,7 +357,7 @@ ROUTE_CASE("an envelope over one frame is sent in pieces", route) {
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
     provider.chains->advance(kKey, [](ChainTree& tree, std::int64_t now) {
         for (int n = 0; n < 20; ++n) {
             const auto added = tree.add("1", running("part"), now);
@@ -385,7 +396,7 @@ ROUTE_CASE("a revoked user gets the end of the chain and nothing else", route) {
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(kPersonSecret), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
     provider.subject_valid = false;
     provider.chains->revoke_subject("person-1");
     CHECK_EQ(provider.notes.next(), "begin c-81"s);
@@ -426,7 +437,7 @@ ROUTE_CASE("a durable chain is saved before it is told, and a failed save is tri
         std::this_thread::sleep_for(200ms); // 規定時間は過ぎたが、まだ何も書けていない
         CHECK(notes.quiet());
         works = true;
-        CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+        CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
         chains.cancel(id, "user-request");
         CHECK(notes.until("cancel") == "cancel requested");
         const std::lock_guard lock(mutex);
@@ -456,7 +467,7 @@ ROUTE_CASE("a chain lost in a restart is unknown, and is not run again on its ow
     const auto port = first->station.port;
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
     first.reset();
     Provider second(route);
     second.station.port = port;
@@ -476,13 +487,15 @@ ROUTE_CASE("a request that never left is sent once the service is up", route) {
     std::this_thread::sleep_for(100ms);
     CHECK(notes.quiet());
     provider.open();
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
 
-    // 期限までに届かなければ、副作用は無いと分かる
+    // 期限までに届かなければ、副作用は無いと分かる。
+    // 上の client は切れた後もつなぎ直すので、届いたかどうかが分からなくなる。使い回さない
     provider.station.close();
+    const Consumer another(provider);
     Notes never;
     ChainClient lost(
-        client.peer,
+        another.peer,
         {.first_retry_ms = 20, .longest_retry_ms = 50, .give_up_ms = 200, .now_ms = {}});
     auto request = scene_request();
     request.timing = {.wait_ms = 50, .timeout_ms = 100, .margin_ms = 50};
@@ -502,8 +515,37 @@ TEST_CASE("a chain given up while still connecting is not sent") {
         {.first_retry_ms = 20, .longest_retry_ms = 50, .give_up_ms = 200, .now_ms = {}});
     auto request = scene_request();
     // 期限が、応答を待つ間に来る
-    request.timing = {.wait_ms = 5000, .timeout_ms = 100, .margin_ms = 50};
+    request.timing = {.wait_ms = kUntilItComes.count(), .timeout_ms = 100, .margin_ms = 50};
     chains.start(std::move(request), watch(notes));
+    CHECK_EQ(notes.next(), "ended not_sent pending"s);
+}
+
+TEST_CASE("a chain given up while its loss is on the way waits for it") {
+    auto silent = std::make_unique<SilentPeer>();
+    std::atomic<bool> held = true;
+    std::atomic<bool> losing = false;
+    Station station("alpha");
+    station.options.local = false;
+    station.node = Node::start(station.options).node;
+    const auto peer = silent->seen_from(*station.node);
+    // つなげなかった知らせは、出した順に伝わる。先に出した要求の知らせで、次のチェーンの分を止めておく
+    const OnExit release([&held] { held = false; });
+    peer.send(outgoing(kScene), kUntilItComes,
+              {.response = {}, .error = {}, .push = {}, .lost = [&](Lost, const std::string&) {
+                   losing = true;
+                   while (held) std::this_thread::sleep_for(1ms);
+               }});
+    Notes notes;
+    ChainClient chains(
+        peer, {.first_retry_ms = 20, .longest_retry_ms = 50, .give_up_ms = 200, .now_ms = {}});
+    auto request = scene_request();
+    request.timing = {.wait_ms = kUntilItComes.count(), .timeout_ms = 100, .margin_ms = 50};
+    chains.start(std::move(request), watch(notes));
+    std::this_thread::sleep_for(100ms); // 要求が、つなぐのを待つ列に並ぶまで
+    silent.reset();
+    CHECK(eventually([&] { return losing.load(); }));
+    std::this_thread::sleep_for(500ms); // 期限は過ぎたが、送ったかどうかの知らせがまだ来ない
+    held = false;
     CHECK_EQ(notes.next(), "ended not_sent pending"s);
 }
 
@@ -515,8 +557,7 @@ ROUTE_CASE("a chain past its deadline is told as timed out", route) {
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     chains.start(scene_request(), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
-    CHECK(notes.until("ended") == "ended finished timed_out");
+    CHECK_EQ(notes.until("ended"), "ended finished timed_out"s);
 }
 
 ROUTE_CASE("a begin that throws ends the chain instead of leaving it to time out", route) {
@@ -537,7 +578,7 @@ ROUTE_CASE("a forgotten chain says nothing more, and the work goes on", route) {
     const Consumer client(provider);
     ChainClient chains(client.peer, quick());
     const auto id = chains.start(scene_request(), watch(notes));
-    CHECK_EQ(notes.next(), "advanced 1=running 1.1=running"s);
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
     chains.forget(id);
     provider.done("1.1");
     provider.finish();
@@ -567,9 +608,9 @@ ROUTE_CASE("a provider that breaks the contract is given up on", route) {
  */
 ROUTE_CASE("a chain calls another chain back over the same connection", route) {
     // alpha の側: 部品を作るチェーン
+    ChainService parts({});
     Station consumer("alpha");
     consumer.options.local = false;
-    ChainService parts({});
     portus::ChainOperation make = declared();
     make.operation = 0x7f20;
     make.root_name = "part";
@@ -590,8 +631,8 @@ ROUTE_CASE("a chain calls another chain back over the same connection", route) {
         consumer.options.operations.push_back(std::move(operation));
     }
 
-    Provider provider(route);
     std::unique_ptr<ChainClient> back;
+    Provider provider(route);
     provider.begin = [&](const ChainKey& key, const Request&) {
         std::string unit;
         provider.chains->advance(key, [&](ChainTree& tree, std::int64_t now) {
@@ -629,8 +670,9 @@ ROUTE_CASE("a chain calls another chain back over the same connection", route) {
 }
 
 ROUTE_CASE("a cancel that overtakes its chain is asked again", route) {
-    Provider provider(route);
     std::atomic<bool> held = true;
+    Provider provider(route);
+    const OnExit release([&held] { held = false; });
     provider.check = [&held](const Request&) -> std::optional<Refusal> {
         while (held) std::this_thread::sleep_for(1ms);
         return std::nullopt;

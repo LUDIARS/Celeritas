@@ -32,6 +32,11 @@ inline constexpr ContractErrors kErrors{.version_unsupported = 0x7f01,
                                         .unauthenticated = 0x7f02,
                                         .busy = 0x7f03,
                                         .unavailable = 0x7f04};
+/**
+ * 必ず起きることを待つ長さ。合否を時計で決めないために、起きるまで待つ。
+ * 起きないなら不具合で、ctest の制限時間が先に来て、どの試験で止まったかが分かる。
+ */
+inline constexpr std::chrono::milliseconds kUntilItComes = std::chrono::hours(1);
 inline const std::string kServiceSecret = "SECRET-service-credential";
 inline const std::string kPersonSecret = "SECRET-person-proof";
 
@@ -44,20 +49,25 @@ std::string local_name_of(const std::string& service);
 
 inline std::string cbor(const Json& value) { return portus::cbor_encode(value).bytes.value(); }
 
-/** 来た順に 1 行ずつ残し、来るまで待つ。Thread-safety: thread-safe */
+/**
+ * 来た順に 1 行ずつ残し、来るまで待つ。写しは同じ物を指すので、書く側には写しを渡す。
+ * 試験が途中で終わっても、後から書かれて困らない。Thread-safety: thread-safe
+ */
 class Notes {
 public:
-    void add(std::string line);
-    /** 来なければ "nothing"。 */
-    std::string next(std::chrono::milliseconds wait = std::chrono::seconds(20));
+    void add(std::string line) const;
+    std::string next() const;
     /** 頭がその文字列の行まで読み進める。 */
-    std::string until(const std::string& start);
-    bool quiet();
+    std::string until(const std::string& start) const;
+    bool quiet() const;
 
 private:
-    std::mutex mutex_;
-    std::condition_variable changed_;
-    std::deque<std::string> lines_;
+    struct State {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<std::string> lines;
+    };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
 };
 
 /** Thread-safety: thread-compatible。accepts と handled と log_text だけは、動いている間も使える。
@@ -109,11 +119,19 @@ Outgoing outgoing(std::uint16_t operation, const Json& params = Json::object(),
 /** 結果を 1 行にする。 */
 std::string line_of(const Answer& answer);
 /** 起きたことを notes に書く Events。 */
-Events told(Notes& notes, std::string name = {});
+Events told(const Notes& notes, std::string name = {});
 
-/** 条件が成り立つまで待つ。 */
-bool eventually(const std::function<bool()>& condition,
-                std::chrono::milliseconds wait = std::chrono::seconds(10));
+/** 条件が成り立つまで待つ。成り立たないまま kUntilItComes が過ぎれば false。 */
+bool eventually(const std::function<bool()>& condition);
+
+/** 抜けるときに必ず動かす。試験が途中で終わっても、待たせている糸を残さない。 */
+struct OnExit {
+    explicit OnExit(std::function<void()> action) : run(std::move(action)) {}
+    ~OnExit() { run(); }
+    OnExit(const OnExit&) = delete;
+    OnExit& operator=(const OnExit&) = delete;
+    std::function<void()> run;
+};
 
 /** 答えずに取っておいた Reply。Thread-safety: thread-safe */
 class Kept {
