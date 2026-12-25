@@ -1,0 +1,20 @@
+{
+  "name": "session",
+  "description": "要求と応答と push。番号の対応付け、資格の確かめの順、待ち上限、ノードと相手の表。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)src/session/[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)include/celeritas/(?:node|operation|outgoing)\\.hpp$"
+    },
+    {
+      "pathPattern": "(^|/)tests/(?:node|process)_test\\.cpp$"
+    }
+  ],
+  "specRefs": [
+    "spec/design.md"
+  ]
+}

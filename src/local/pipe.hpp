@@ -1,0 +1,87 @@
+// Domain: local-route
+// 同じ PC のプロセスとの管と、それを 1 本の糸で待つ仕組み (内部)。Linux では AF_UNIX、Windows
+// では名前付きパイプ。 管は、相手を確かめるやり取りと、眠った相手を起こす 1
+// バイトと、相手が落ちたことの検出にだけ使う。中身は共有メモリで運ぶ。
+//
+// OS による確かめ:
+// 待ち受けには、自分と同じ利用者だけがつなげる。つないだ後にも、相手のプロセスの利用者が自分と同じかを、
+// 両側で確かめる。同じ利用者の別のプロセスは、これだけでは見分けられないので、この上で TLS
+// の相互認証を行う。
+//
+// Thread-safety: Pipe::ring_bell と Poller::wake はどの糸からでも呼べる。ほかは I/O
+// の糸だけが呼ぶ。
+#pragma once
+
+#include "region.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace celeritas::detail {
+
+struct PipeEvents {
+    std::function<void(std::string_view bytes)> received{};
+    std::function<void()> closed{}; // 相手が閉じたか落ちた。一度だけ。close を呼んだ後は来ない
+};
+
+class Pipe {
+public:
+    Pipe() = default;
+    virtual ~Pipe() = default;
+    Pipe(const Pipe&) = delete;
+    Pipe& operator=(const Pipe&) = delete;
+
+    /** 呼ぶまで、何も受け取らない。呼び直すと差し替わる。 */
+    virtual void listen(PipeEvents events) = 0;
+    /** 確かめるやり取り (合計で数 KiB) を送る。待たずに送り切れなければ false。 */
+    [[nodiscard]] virtual bool write(std::string_view bytes) = 0;
+    /** 1 バイトを送る。送れなくても待たない (前の 1
+     * バイトがまだ届いていないだけなので、相手は起きる)。 */
+    virtual void ring_bell() noexcept = 0;
+    virtual void close() = 0;
+
+    /** 共有メモリを相手に渡す準備をする。戻り値を、次の write で相手へ伝える。 */
+    [[nodiscard]] virtual std::optional<std::uint64_t> hand_over(const SharedRegion& region) = 0;
+    /** 相手が hand_over した共有メモリを受け取る。 */
+    [[nodiscard]] virtual std::optional<SharedRegion> take_over(std::uint64_t token,
+                                                                std::size_t size) = 0;
+};
+
+enum class DialFailure : std::uint8_t {
+    None,
+    Absent,   // 待ち受けが無い
+    Stranger, // 待ち受けているのが、ほかの利用者
+    Failed,   // そのほか
+};
+
+class Poller {
+public:
+    [[nodiscard]] static std::unique_ptr<Poller> create();
+    Poller() = default;
+    virtual ~Poller() = default;
+    Poller(const Poller&) = delete;
+    Poller& operator=(const Poller&) = delete;
+
+    /** 名前で待ち受ける。使用中か、作れなければ false。 */
+    [[nodiscard]] virtual bool listen(const std::string& name,
+                                      std::function<void(std::shared_ptr<Pipe>)> accepted) = 0;
+    virtual void stop_listening() = 0;
+    struct Dialed {
+        std::shared_ptr<Pipe> pipe{};
+        DialFailure failure = DialFailure::None;
+    };
+    /** 待たずにつなぐ。 */
+    [[nodiscard]] virtual Dialed dial(const std::string& name) = 0;
+
+    /** 何か起きるか、時間がたつか、wake されるまで待って、起きたことを知らせる。空なら無期限。 */
+    virtual void wait(std::optional<std::chrono::milliseconds> timeout) = 0;
+    virtual void wake() noexcept = 0;
+};
+
+} // namespace celeritas::detail

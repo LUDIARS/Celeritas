@@ -1,0 +1,17 @@
+{
+  "name": "local-route",
+  "description": "同じ PC の経路。共有メモリの輪、起こすための管、管の上での相手の確かめ。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)src/local/[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)tests/unit_test\\.cpp$"
+    }
+  ],
+  "specRefs": [
+    "spec/design.md"
+  ]
+}

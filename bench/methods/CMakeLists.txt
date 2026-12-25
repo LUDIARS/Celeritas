@@ -1,0 +1,8 @@
+if(WIN32)
+	set(bench_os windows)
+else()
+	set(bench_os posix)
+endif()
+add_executable(celeritas_methods main.cpp process.cpp tls_stream.cpp endpoint_${bench_os}.cpp)
+target_link_libraries(celeritas_methods PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads ludiars_cxx_usage ludiars_cxx_warnings)
+celeritas_configure_target(celeritas_methods)

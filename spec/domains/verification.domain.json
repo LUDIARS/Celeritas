@@ -1,0 +1,20 @@
+{
+  "name": "verification",
+  "description": "試験の共通部品、fuzz、計測。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)testkit/[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)fuzz/(?:.*/)?[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)bench/(?:.*/)?[^/]+$"
+    }
+  ],
+  "specRefs": [
+    "spec/design.md"
+  ]
+}

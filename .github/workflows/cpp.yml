@@ -1,0 +1,136 @@
+# ビルドと試験。Linux は GCC と clang (サニタイザ付きも)、Windows は MSVC と clang-cl。fuzz は短い探索だけを回す。
+# consumer は、Lapilli を使うサービスからの取り込みと、画面の HTTP と WebSocket を確かめる。
+name: cpp
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpp-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  LORICA_REF: bf6e494bb709b9c567e1f73c40968e35553dffe1
+  LAPILLI_REF: 1e0376759104bdffce5defeb1cf0125c59a135cc
+
+jobs:
+  linux:
+    name: linux (${{ matrix.config.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: gcc, cc: gcc, cxx: g++, type: RelWithDebInfo, flags: "", options: "-DLUDIARS_CXX_WARNINGS_AS_ERRORS=ON -DCELERITAS_BUILD_BENCH=ON" }
+          - { name: clang, cc: clang, cxx: clang++, type: Debug, flags: "", options: "-DLUDIARS_CXX_WARNINGS_AS_ERRORS=ON -DLUDIARS_CXX_HARDENING=ON" }
+          - { name: asan-ubsan, cc: clang, cxx: clang++, type: Debug, flags: "-fsanitize=address,undefined -fno-omit-frame-pointer", options: "-DLUDIARS_CXX_SANITIZE=asan-ubsan" }
+          - { name: tsan, cc: clang, cxx: clang++, type: Debug, flags: "-fsanitize=thread -fno-omit-frame-pointer", options: "-DLUDIARS_CXX_SANITIZE=tsan" }
+          - { name: fuzz, cc: clang, cxx: clang++, type: Debug, flags: "-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer", options: "-DLUDIARS_CXX_SANITIZE=asan-ubsan -DCELERITAS_BUILD_TESTS=OFF -DCELERITAS_BUILD_FUZZERS=ON" }
+    env:
+      CC: ${{ matrix.config.cc }}
+      CXX: ${{ matrix.config.cxx }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LUDIARS/Lorica
+          ref: ${{ env.LORICA_REF }}
+          path: .ci/lorica
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+      - name: Install Lorica
+        run: |
+          cmake -S .ci/lorica -B "$RUNNER_TEMP/lorica-build" -DCMAKE_BUILD_TYPE=Release -DLORICA_BUILD_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/lorica-build"
+          cmake --install "$RUNNER_TEMP/lorica-build" --prefix "$RUNNER_TEMP/lorica"
+      # ランナーの既定 (アドレス空間の乱数化が強い) だと TSan が起動時に落ちる
+      - name: Lower ASLR entropy for TSan
+        if: matrix.config.name == 'tsan'
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.config.type }} -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/lorica" "-DCMAKE_CXX_FLAGS=${{ matrix.config.flags }}" ${{ matrix.config.options }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Fuzz
+        if: matrix.config.name == 'fuzz'
+        run: |
+          for name in session ring offer; do
+            mkdir -p "$RUNNER_TEMP/found/$name"
+            "build/fuzz/celeritas_fuzz_$name" -max_total_time=60 -max_len=16384 "$RUNNER_TEMP/found/$name" "fuzz/corpus/$name"
+          done
+      - name: Measure
+        if: matrix.config.name == 'gcc'
+        run: build/bench/celeritas_round_trip 5000
+
+  consumer:
+    name: linux (consumer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LUDIARS/Lorica
+          ref: ${{ env.LORICA_REF }}
+          path: .ci/lorica
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LUDIARS/Lapilli
+          ref: ${{ env.LAPILLI_REF }}
+          path: .ci/lapilli
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+      - name: Build
+        run: |
+          cmake -S tests/consumer -B build-consumer -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            "-DLORICA_SOURCE_DIR=$PWD/.ci/lorica" "-DLAPILLI_SOURCE_DIR=$PWD/.ci/lapilli"
+          cmake --build build-consumer --target consumer
+      - name: Test
+        run: ctest --test-dir build-consumer -R '^consumer$' --output-on-failure
+
+  windows:
+    name: windows (${{ matrix.config.name }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: msvc, toolset: "" }
+          - { name: clang-cl, toolset: "-T ClangCL" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LUDIARS/Lorica
+          ref: ${{ env.LORICA_REF }}
+          path: .ci/lorica
+          persist-credentials: false
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build ${{ matrix.config.toolset }} "-DCELERITAS_LORICA_DIR=$(pwd -W)/.ci/lorica" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCELERITAS_BUILD_BENCH=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Measure
+        run: ./build/bench/Release/celeritas_round_trip.exe 5000

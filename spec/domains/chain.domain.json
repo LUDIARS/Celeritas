@@ -1,0 +1,20 @@
+{
+  "name": "chain",
+  "description": "ステートフルプロセスチェーンを Node と Peer に載せる部品。受付、push、確かめ直し、途中でほかのサービスを呼ぶこと。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)src/chain/[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)include/celeritas/chain_[a-z]+\\.hpp$"
+    },
+    {
+      "pathPattern": "(^|/)tests/(chain|screen)_test\\.cpp$"
+    }
+  ],
+  "specRefs": [
+    "spec/design.md"
+  ]
+}
