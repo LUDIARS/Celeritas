@@ -41,7 +41,7 @@ WebSocketRoute::WebSocketRoute(portus::EventLoop& loop, std::shared_ptr<portus::
 
 void WebSocketRoute::shake(std::string host_header, std::string target, Shaken shaken) {
     shaken_ = std::move(shaken);
-    // conn_ は this が持つ。this への参照は、閉じたときに conn_ が手放す
+    // conn_ は this が持つ。this への参照は、on_conn_closed が手放させる
     const auto self = shared_from_this();
     conn_->set_on_secure([self, host_header = std::move(host_header), target = std::move(target)] {
         self->on_secure(host_header, target);
@@ -230,6 +230,11 @@ void WebSocketRoute::hang_up() {
 void WebSocketRoute::on_conn_closed() {
     if (std::exchange(stage_, Stage::Closed) == Stage::Closed) return;
     shut_.store(true);
+    // conn_ と互いに持ち合うのをやめる。相手が閉じるのを待つ間にループが無くなっても、残らない
+    conn_->set_on_data({});
+    conn_->set_on_drain({});
+    conn_->set_on_secure({});
+    conn_->set_on_close({});
     if (reason_.empty())
         reason_ = conn_->tls_failure().empty() ? "接続が切れた" : "相手を確かめられない";
     if (const auto shaken = std::exchange(shaken_, nullptr)) shaken(reason_);
