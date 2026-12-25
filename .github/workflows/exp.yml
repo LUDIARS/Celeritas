@@ -4,41 +4,51 @@ on:
     branches: ['tmp/**']
 permissions:
   contents: read
-concurrency:
-  group: exp-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  LORICA_REF: bf6e494bb709b9c567e1f73c40968e35553dffe1
+  LAPILLI_REF: 1e0376759104bdffce5defeb1cf0125c59a135cc
+  # praesidium は praesidium.json の包みの名前と同じ commit で調べる
+  PORTUS_REF: 2753196cbdb1b20716553c546e0a4fad67d35eb8
+  LAPILLI_CHECK_REF: 33c28e78dea6d89ffecc83e1b7732b8b772da4bf
+  REVISOR_REF: 5def65e3073743441fda9f944da76d86e9b571bf
+
 jobs:
-  stress:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { test: node, load: "4 48", wanted: "too many unanswered" }
-          - { test: node, load: "4 48", wanted: "quiet connection" }
-          - { test: node, load: "4 72", wanted: "too many unanswered" }
-          - { test: node, load: "4 72", wanted: "quiet connection" }
-          - { test: node, load: "1 16", wanted: "" }
-          - { test: node, load: "24 0", wanted: "" }
-          - { test: chain, load: "2 16", wanted: "" }
-          - { test: chain, load: "24 0", wanted: "" }
-          - { test: screen, load: "2 32", wanted: "" }
-          - { test: process, load: "2 16", wanted: "killed" }
-          - { test: unit, load: "2 32", wanted: "" }
+  # main へ出すときの審査と同じ静的解析。MSVC の標準ライブラリでだけ出る指摘があるので、Windows で全部のファイルを見る
+  praesidium:
+    name: windows (praesidium)
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with: { persist-credentials: false }
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/checkout@v4
-        with: { repository: LUDIARS/Lorica, ref: bf6e494bb709b9c567e1f73c40968e35553dffe1, path: .ci/lorica, persist-credentials: false }
-      - name: Build
-        shell: bash
-        run: |
-          cmake -S . -B build "-DCELERITAS_LORICA_DIR=$(pwd -W)/.ci/lorica"
-          cmake --build build --config Release --parallel --target celeritas_${{ matrix.test }}_test
-      - name: Stress
-        shell: bash
-        run: |
-          export PATH="$PWD/build/lorica/Release:$PATH"
-          exe="$(find build -name 'celeritas_${{ matrix.test }}_test.exe' | head -1)"
-          python stress.py "$exe" ${{ matrix.load }} 240 "${{ matrix.wanted }}"
+        with:
+          repository: LUDIARS/Lorica
+          ref: ${{ env.LORICA_REF }}
+          path: .ci/lorica
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LUDIARS/Portus
+          ref: ${{ env.PORTUS_REF }}
+          path: .ci/portus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LUDIARS/Lapilli
+          ref: ${{ env.LAPILLI_CHECK_REF }}
+          path: .ci/lapilli
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: LUDIARS/Revisor
+          ref: ${{ env.REVISOR_REF }}
+          path: .ci/revisor
+          submodules: true
+          persist-credentials: false
+      - name: Move the dependencies out of the repository
+        run: Move-Item .ci "$env:RUNNER_TEMP\host"
+      - name: Praesidium
+        run: python .github/scripts/praesidium.py "$env:RUNNER_TEMP\host" "b47360f5c0ee3e5cee3a017f71d8dd50a6191bf2"
