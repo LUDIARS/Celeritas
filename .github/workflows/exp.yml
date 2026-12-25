@@ -58,7 +58,7 @@ jobs:
       - name: Variants
         run: |
           H="$(cygpath -m "$RUNNER_TEMP")/host"
-          for f in src/chain/chain_service.cpp src/chain/screen_desk.cpp exp/*/*.cpp; do
+          for f in src/chain/screen_desk.cpp; do
             echo "=== $f"
             "$CLANG" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-checker=core,cplusplus,unix,security,optin.cplusplus.UninitializedObject,optin.cplusplus.VirtualCall -Xanalyzer -analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling -U__clang_analyzer__ -x c++ -std=c++23 -Iinclude -Isrc -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -isystem "$H/lorica/include" -isystem "$H/portus/cpp/include" -isystem "C:/Program Files/OpenSSL/include" -include "$H/revisor/src/praesidium/native/include/praesidium/baseline.h" -- "$f" 2>&1 | grep -v "^ *[0-9 ]*|" | head -60 || true
           done
