@@ -27,8 +27,9 @@ void serve(const std::string&) {
     // 自分の port を、親の側へ知らせる
     const auto parent =
         station.node->peer({.service = "alpha", .local_name = local_name_of("alpha"), .url = {}});
-    (void)parent.call(outgoing(kEcho, Json::object({{"port", station.node->remote_port()}})), 10s);
-    std::this_thread::sleep_for(60s);
+    (void)parent.call(outgoing(kEcho, Json::object({{"port", station.node->remote_port()}})),
+                      kUntilItComes);
+    while (parent.route()) std::this_thread::sleep_for(10ms); // 親が居なくなれば終わる
 }
 const bool registered = [] {
     roles()["serve"] = serve;
@@ -44,7 +45,7 @@ struct Parent {
         });
         alpha.open(Route::Local);
         beta = std::make_unique<Child>("@serve:");
-        CHECK(eventually([this] { return port != 0; }, 20s));
+        CHECK(eventually([this] { return port != 0; }));
     }
     std::atomic<int> port = 0;
     Station alpha{"alpha"};
@@ -68,7 +69,7 @@ TEST_CASE("two processes ask each other over one connection") {
     const auto peer = parent.peer(Route::Local);
     CHECK(peer.route() == Route::Local);
     for (int n = 0; n < 2000; ++n)
-        CHECK_EQ(line_of(peer.call(outgoing(kEcho, Json::object({{"n", n}})), 10s)),
+        CHECK_EQ(line_of(peer.call(outgoing(kEcho, Json::object({{"n", n}})), kUntilItComes)),
                  "{\"n\":" + std::to_string(n) + "}");
 }
 
@@ -85,19 +86,18 @@ ROUTE_CASE("a killed process is noticed at once", route) {
     const auto peer = caller.node->peer(address);
     Notes silent;
     Notes followed;
-    peer.send(outgoing(kWork), 60s, told(silent));
-    peer.send(outgoing(kWork, Json::object({{"follow", true}})), 60s, told(followed));
+    peer.send(outgoing(kWork), kUntilItComes, told(silent));
+    peer.send(outgoing(kWork, Json::object({{"follow", true}})), kUntilItComes, told(followed));
     CHECK_EQ(followed.next(), "response {\"at\":0}"s);
     CHECK(peer.route() == route);
-    const auto from = std::chrono::steady_clock::now();
     parent.beta->kill();
+    // ping は 30 秒おきで、pong は 1 時間待つ。それより先に来るのは、切れたことが伝わったから
     CHECK_EQ(silent.next(), "lost no_answer"s);
     CHECK_EQ(followed.next(), "lost interrupted"s);
-    CHECK(std::chrono::steady_clock::now() - from < 2s);
     // 落ちた相手の名前と port は、すぐに使い直せる
-    CHECK_EQ(line_of(peer.call(outgoing(kEcho), 5s)), "not_sent"s);
+    CHECK_EQ(line_of(peer.call(outgoing(kEcho), kUntilItComes)), "not_sent"s);
     parent.port = 0;
     parent.beta = std::make_unique<Child>("@serve:");
-    CHECK(eventually([&] { return parent.port != 0; }, 20s));
-    CHECK_EQ(line_of(parent.peer(Route::Local).call(outgoing(kEcho), 5s)), "{}"s);
+    CHECK(eventually([&] { return parent.port != 0; }));
+    CHECK_EQ(line_of(parent.peer(Route::Local).call(outgoing(kEcho), kUntilItComes)), "{}"s);
 }

@@ -34,9 +34,9 @@ Peer::Ticket Peer::send(Outgoing request, std::chrono::milliseconds wait, Events
     return state_->outbound->submit(request, wait, std::move(events));
 }
 
-bool Peer::forget(Ticket ticket) const {
+Forgotten Peer::forget(Ticket ticket) const {
     const auto core = state_->core.lock();
-    return core && state_->outbound->forget(ticket);
+    return core ? state_->outbound->forget(ticket) : Forgotten::Settled;
 }
 
 std::optional<Route> Peer::route() const {

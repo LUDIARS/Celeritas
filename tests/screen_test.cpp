@@ -5,7 +5,9 @@
 
 #include <celeritas/chain_client.hpp>
 #include <celeritas/chain_service.hpp>
+#include <portus/util.hpp>
 
+#include <future>
 #include <set>
 #include <span>
 #include <thread>
@@ -42,8 +44,23 @@ std::string brief(const Json& envelope) {
     return out;
 }
 
+/** 止めておける時計。begin が進む前に規定時間が過ぎて、早い封筒が返るのを防ぐ。 */
+class Clock {
+public:
+    std::int64_t now() const {
+        const auto held = held_.load();
+        return held != 0 ? held : portus::now_ms();
+    }
+    void hold() { held_ = portus::now_ms(); }
+    void go() { held_ = 0; }
+
+private:
+    std::atomic<std::int64_t> held_ = 0;
+};
+
 struct Service {
     Notes notes;
+    Clock clock;
     std::atomic<bool> valid = true;
     ChainServiceOptions options;
     ChainEntrance scene;
@@ -56,10 +73,11 @@ struct Service {
             for (const auto& unit : units) notes.add("stop " + key.chain + " " + unit);
         };
         options.log = [this](const std::string& line) { notes.add("log " + line); };
+        options.now_ms = [this] { return clock.now(); };
         scene.declaration.operation = kScene;
         scene.declaration.root_name = "scene-structure";
         scene.declaration.wait_ms = 50;
-        scene.declaration.timeout_ms = 60000;
+        scene.declaration.timeout_ms = kUntilItComes.count();
         scene.declaration.cancellable = true;
         scene.declaration.read_only = true;
         scene.errors = kErrors;
@@ -92,7 +110,7 @@ struct Screen {
         : service(to), subject(std::move(who)) {}
 
     ScreenAnswer answer(const std::string& name) {
-        return [this, name](portus::ChainHttpAnswer&& got) {
+        return [http = http, name](portus::ChainHttpAnswer&& got) {
             const auto body = Json::parse(got.body);
             std::string line = name + " " + std::to_string(got.status) + " ";
             if (const auto* error = body.find("error"))
@@ -104,7 +122,9 @@ struct Screen {
         };
     }
     std::string post(const std::string& body = kBody, std::uint16_t operation = kScene) {
+        service.clock.hold();
         service.chains->start_from_screen(operation, body, subject, answer("post"));
+        service.clock.go();
         return http.next();
     }
     std::string get(const std::string& query = "afterSeq=0", const std::string& chain = "s-1") {
@@ -119,7 +139,7 @@ struct Screen {
         connection = service.chains->connect_screen(
             subject,
             {.send =
-                 [this](const std::string& text) {
+                 [socket = socket](const std::string& text) {
                      const auto message = Json::parse(text);
                      const auto type = message.at("type").as_string();
                      std::string line =
@@ -134,7 +154,8 @@ struct Screen {
                          line += message.at("code").as_string();
                      socket.add(line);
                  },
-             .close = [this](const std::string& reason) { socket.add("close " + reason); }});
+             .close = [socket =
+                           socket](const std::string& reason) { socket.add("close " + reason); }});
     }
     bool read(int id, const std::string& chain = "s-1") const {
         return connection.receive(Json::object({{"type", "chain.read"},
@@ -156,7 +177,7 @@ struct Screen {
 
 TEST_CASE("a screen starts a chain over HTTPS and gets the answer in time") {
     Service service;
-    service.scene.declaration.wait_ms = 10000;
+    service.scene.declaration.wait_ms = kUntilItComes.count();
     service.scene.begin = [&service](const ChainKey& key, const Request& request) {
         CHECK_EQ(request.caller.service, "browser"s);
         CHECK(request.caller.subject == "user-1");
@@ -260,7 +281,7 @@ ROUTE_CASE("services and screens share one operation, and a service can not pose
     provider.options.connection.max_frame_length = 65536;
     provider.options.operations = std::move(service.operations);
     provider.open(route);
-    const auto ask = [&](const std::string& who, Notes& notes) {
+    const auto ask = [&](const std::string& who, const Notes& notes) {
         auto station = std::make_unique<Station>(who, std::vector<std::string>{"beta"});
         station->options.local = false;
         station->options.connection.max_frame_length = 65536;
@@ -270,21 +291,21 @@ ROUTE_CASE("services and screens share one operation, and a service can not pose
         request.operation = kScene;
         request.params = Json::object({{"scene", "s1"}});
         request.context.chain = "s-1";
-        request.timing = {.wait_ms = 50, .timeout_ms = 60000, .margin_ms = 5000};
+        request.timing = {
+            .wait_ms = 50, .timeout_ms = kUntilItComes.count(), .margin_ms = kUntilItComes.count()};
         request.credentials = [](std::uint16_t) {
             return ChainCredentials{.service_auth = kServiceSecret, .subject_auth = {}};
         };
-        client->start(
-            std::move(request),
-            {.advanced = [&notes](const portus::ChainCall&,
-                                  const portus::ChainEnvelope&) { notes.add("advanced"); },
-             .ended =
-                 [&notes](const portus::ChainCall&, ChainEnd end,
-                          const std::optional<Refused>& refused) {
-                     notes.add("ended " + std::string(to_string(end)) +
-                               (refused ? " " + std::to_string(refused->code) : ""));
-                 },
-             .cancel_answered = {}});
+        client->start(std::move(request),
+                      {.advanced = [notes](const portus::ChainCall&,
+                                           const portus::ChainEnvelope&) { notes.add("advanced"); },
+                       .ended =
+                           [notes](const portus::ChainCall&, ChainEnd end,
+                                   const std::optional<Refused>& refused) {
+                               notes.add("ended " + std::string(to_string(end)) +
+                                         (refused ? " " + std::to_string(refused->code) : ""));
+                           },
+                       .cancel_answered = {}});
         return std::pair(std::move(station), std::move(client));
     };
     Screen screen(service);
@@ -328,9 +349,9 @@ TEST_CASE("a screen cancels over HTTPS or over the WebSocket") {
 }
 
 TEST_CASE("a durable chain of a screen is saved before the screen hears of it") {
-    Service service;
     std::atomic<bool> works = false;
     std::atomic<int> tries = 0;
+    Service service;
     service.scene.declaration.durable = true;
     service.scene.declaration.read_only = false;
     service.options.save = [&](const portus::ChainRecord& record) {
@@ -433,6 +454,13 @@ TEST_CASE("a quiet WebSocket is cut when the proof of its user runs out") {
 }
 
 TEST_CASE("an envelope over one answer is read on with afterSeq") {
+    std::size_t rows = 0;
+    std::string state;
+    int answers = 0;
+    std::mutex mutex;
+    std::condition_variable changed;
+    double seq = 0;
+    int seen = 0;
     Service service;
     service.options.max_frame_length = 8192;
     service.scene.begin = [&service](const ChainKey& key, const Request&) {
@@ -449,13 +477,6 @@ TEST_CASE("an envelope over one answer is read on with afterSeq") {
         });
     };
     service.open();
-    std::size_t rows = 0;
-    std::string state;
-    int answers = 0;
-    std::mutex mutex;
-    std::condition_variable changed;
-    double seq = 0;
-    int seen = 0;
     const ScreenAnswer take = [&](portus::ChainHttpAnswer&& got) {
         const std::lock_guard lock(mutex);
         CHECK(got.body.size() <= 8192);
@@ -469,7 +490,7 @@ TEST_CASE("an envelope over one answer is read on with afterSeq") {
     service.chains->start_from_screen(kScene, kBody, "user-1", take);
     std::unique_lock lock(mutex);
     for (;;) {
-        CHECK(changed.wait_for(lock, 20s, [&] { return answers > seen; }));
+        CHECK(changed.wait_for(lock, kUntilItComes, [&] { return answers > seen; }));
         seen = answers;
         if (state != "pending" || answers > 50) break;
         const auto query = "afterSeq=" + std::to_string(static_cast<long long>(seq));
@@ -486,7 +507,7 @@ TEST_CASE("an envelope over one answer is read on with afterSeq") {
 
 TEST_CASE("every waiting screen is answered when the service stops") {
     Service service;
-    service.scene.declaration.wait_ms = 10000;
+    service.scene.declaration.wait_ms = kUntilItComes.count();
     service.open();
     Screen screen(service);
     screen.connect();
@@ -527,9 +548,9 @@ TEST_CASE("screens come and go while chains run") {
     };
     service.open();
     std::atomic<int> ended = 0;
-    std::vector<std::thread> threads;
+    std::vector<std::future<void>> users;
     for (int who = 0; who < 4; ++who) {
-        threads.emplace_back([&service, &ended, who] {
+        users.push_back(std::async(std::launch::async, [&service, &ended, who] {
             const auto subject = "user-" + std::to_string(who);
             for (int n = 0; n < 50; ++n) {
                 const auto chain = std::to_string(who) + "-" + std::to_string(n);
@@ -550,9 +571,9 @@ TEST_CASE("screens come and go while chains run") {
                 screen.connection.leave();
                 CHECK(screen.get("afterSeq=0", chain).starts_with("get 200 succeeded"));
             }
-        });
+        }));
     }
-    for (auto& thread : threads) thread.join();
+    for (auto& user : users) user.get();
     CHECK_EQ(ended.load(), 200);
     service.chains->stop();
 }

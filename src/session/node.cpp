@@ -321,7 +321,8 @@ Node::Started Node::start(NodeOptions options) {
     }
     auto impl = std::make_unique<Impl>();
     impl->core = std::move(core);
-    return {.node = std::unique_ptr<Node>(new Node(std::move(impl))), .error = error, .detail = {}};
+    auto node = std::make_unique<Node>(std::move(impl));
+    return {.node = std::move(node), .error = error, .detail = {}};
 }
 
 Peer Node::peer(const PeerAddress& address) { return Peer(impl_->core->peer(address)); }

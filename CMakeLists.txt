@@ -73,7 +73,8 @@ endfunction()
 # 見つからない DLL の知らせは窓で出て、押す人の居ない CI では止まったままになる
 function(celeritas_register_test name)
 	add_test(NAME celeritas.${name} COMMAND ${ARGN})
-	set_tests_properties(celeritas.${name} PROPERTIES TIMEOUT 180)
+	# 終わらない試験を止めるため。CPU を 16 本で埋めた Windows でも、一番長い node が 4 分で終わる
+	set_tests_properties(celeritas.${name} PROPERTIES TIMEOUT 900)
 	if(WIN32)
 		set_tests_properties(celeritas.${name} PROPERTIES
 			ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Lorica::contracts>")

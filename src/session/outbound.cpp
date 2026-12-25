@@ -121,18 +121,18 @@ Outbound::Ticket Outbound::submit(const Outgoing& request, std::chrono::millisec
     return call->ticket;
 }
 
-bool Outbound::forget(Ticket ticket) {
+Forgotten Outbound::forget(Ticket ticket) {
     CallPtr call; // 錠の後で壊す
     const auto lock = brief_lock(mutex_);
     const auto found = calls_.find(ticket);
-    if (found == calls_.end()) return false;
+    if (found == calls_.end()) return Forgotten::Settled;
     call = found->second;
     const bool never_left = call->stage == Stage::Queued;
     auto* lane = call->stage == Stage::Waiting ? call->lane : nullptr;
     const auto id = call->id;
     retire(call);
     if (lane != nullptr) abandon(*lane, id);
-    return never_left;
+    return never_left ? Forgotten::NeverLeft : Forgotten::MayHaveLeft;
 }
 
 void Outbound::expire(Ticket ticket) {

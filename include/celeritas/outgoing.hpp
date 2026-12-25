@@ -47,6 +47,13 @@ enum class Lost : std::uint8_t {
 };
 [[nodiscard]] std::string_view to_string(Lost lost);
 
+/** 待つのをやめたときに、要求がどこまで進んでいたか。 */
+enum class Forgotten {
+    NeverLeft,   // まだ送っていなかった。この後も送らない
+    MayHaveLeft, // 送ってある。相手に届いたかもしれない
+    Settled // もう終わっている。結果は Events が受け取る (別の糸で、これから呼ばれることもある)
+};
+
 /** 接続の I/O の糸か、時計の糸から呼ばれる。中で待たない。 */
 struct Events {
     std::function<Next(const portus::Json& body)> response{};

@@ -49,8 +49,8 @@ public:
           dial_(std::move(dial)) {}
 
     Ticket submit(const Outgoing& request, std::chrono::milliseconds wait, Events events);
-    /** 待つのをやめる。まだ送っていなかったなら true で、この後も送らない。 */
-    bool forget(Ticket ticket);
+    /** 待つのをやめる。 */
+    Forgotten forget(Ticket ticket);
     [[nodiscard]] std::optional<Route> route() const;
 
     void attach(const std::shared_ptr<Link>& link);
