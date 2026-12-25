@@ -1,6 +1,8 @@
 // Domain: verification
 #include "station.hpp"
 
+#include <iostream>
+
 #include <portus/env.hpp>
 #include <portus/id.hpp>
 
@@ -195,6 +197,7 @@ std::string line_of(const Answer& answer) {
     if (answer.refused)
         return "refused " + std::to_string(answer.refused->code) +
                (answer.refused->retryable ? " retryable" : "");
+    std::cout << "    (" << to_string(answer.lost) << ": " << answer.reason << ")" << std::endl;
     return std::string(to_string(answer.lost));
 }
 Events told(Notes& notes, std::string name) {
