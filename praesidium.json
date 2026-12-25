@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "native": [
+    {"file": "src/version.cpp", "standard": "c++23", "includes": ["include"]},
+    {"file": "tests/version_test.cpp", "standard": "c++23", "includes": ["include"]}
+  ]
+}

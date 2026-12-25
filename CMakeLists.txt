@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.25)
+project(Celeritas VERSION 0.1.0 LANGUAGES CXX)
+
+option(CELERITAS_BUILD_TESTS "Build the Celeritas tests" ${PROJECT_IS_TOP_LEVEL})
+set(CELERITAS_LORICA_DIR "" CACHE PATH "Lorica source directory (empty: find_package)")
+
+if(NOT TARGET Lorica::boundary)
+  if(CELERITAS_LORICA_DIR)
+    add_subdirectory("${CELERITAS_LORICA_DIR}" lorica EXCLUDE_FROM_ALL)
+  else()
+    find_package(Lorica 0.1 CONFIG REQUIRED)
+  endif()
+endif()
+
+add_library(celeritas STATIC src/version.cpp)
+add_library(Celeritas::celeritas ALIAS celeritas)
+target_compile_features(celeritas PUBLIC cxx_std_23)
+set_target_properties(celeritas PROPERTIES CXX_EXTENSIONS OFF)
+target_include_directories(celeritas PUBLIC include)
+target_link_libraries(celeritas PRIVATE Lorica::boundary)
+lorica_harden_target(celeritas)
+
+if(CELERITAS_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
