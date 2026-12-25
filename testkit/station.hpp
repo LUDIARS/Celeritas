@@ -8,6 +8,7 @@
 
 #include <celeritas/node.hpp>
 #include <portus/cbor.hpp>
+#include <portus/socket.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -88,6 +89,19 @@ struct Station {
     std::mutex mutex;
     std::string log;
     std::unique_ptr<Node> node; // 最初に壊す
+};
+
+/** TCP はつながるが、何も答えない相手。つなぐ途中で止まった様子を、どの OS でも同じに作る。 */
+class SilentPeer {
+public:
+    SilentPeer();
+    ~SilentPeer();
+    SilentPeer(const SilentPeer&) = delete;
+    SilentPeer& operator=(const SilentPeer&) = delete;
+    Peer seen_from(Node& node) const;
+
+private:
+    portus::Listener listener_;
 };
 
 Outgoing outgoing(std::uint16_t operation, const Json& params = Json::object(),

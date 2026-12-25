@@ -193,15 +193,26 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
         std::uint64_t turn = 0;
         Ask asked = Ask::None;
         std::int64_t due = 0;
+        std::optional<Peer::Ticket> last;
+        bool given_up = false;
         {
             const std::lock_guard lock(chain->mutex);
             if (chain->ended || chain->forgotten) return std::nullopt;
             const auto at = now();
             if (at >= chain->give_up_ms) {
-                end(id, *chain,
-                    chain->arrived || chain->asking ? ChainEnd::Unknown : ChainEnd::NotSent);
-                return std::nullopt;
+                last = chain->tickets.empty() ? std::nullopt
+                                              : std::optional(chain->tickets.back().second);
+                given_up = true;
             }
+        }
+        if (given_up) {
+            give_up(id, *chain, last);
+            return std::nullopt;
+        }
+        {
+            const std::lock_guard lock(chain->mutex);
+            if (chain->ended || chain->forgotten) return std::nullopt;
+            const auto at = now();
             // 応答も push も来ない
             if (const auto check = chain->call.check_due();
                 chain->ask == Ask::None && !chain->asking && check && *check <= at)
@@ -235,6 +246,13 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
         if (main) send(id, chain, std::move(*main), asked, turn);
         if (cancel) send_cancel(chain, std::move(*cancel));
         return due;
+    }
+    /** 期限が過ぎた。つなぐのを待つ間の要求は、取り下げれば届いていないと言い切れる。 */
+    void give_up(Id id, Waiting& chain, const std::optional<Peer::Ticket>& last) {
+        const bool never_left = last && peer.forget(*last);
+        const std::lock_guard lock(chain.mutex);
+        const bool may_have_left = chain.arrived || (chain.asking && !never_left);
+        end(id, chain, may_have_left ? ChainEnd::Unknown : ChainEnd::NotSent);
     }
     static void plan(Waiting& chain, Ask ask, std::int64_t at) {
         chain.ask = ask;

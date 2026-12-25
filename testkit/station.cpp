@@ -174,6 +174,15 @@ std::string Station::log_text() {
     return log;
 }
 
+SilentPeer::SilentPeer() : listener_(portus::listen_tcp("127.0.0.1", 0)) {}
+SilentPeer::~SilentPeer() { portus::close_socket(listener_.fd); }
+
+Peer SilentPeer::seen_from(Node& node) const {
+    return node.peer({.service = "beta",
+                      .local_name = {},
+                      .url = "wss://127.0.0.1:" + std::to_string(listener_.port)});
+}
+
 Outgoing outgoing(std::uint16_t operation, const Json& params, std::string subject) {
     return {.operation = operation,
             .contract_version = 1,

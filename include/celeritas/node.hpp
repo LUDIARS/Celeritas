@@ -89,8 +89,9 @@ public:
     /** 要求を出す。wait は応答までの上限で、つなぐ時間を含む (pending の後の push
      * は待ち続ける)。結果は Events だけで返す。 */
     Ticket send(Outgoing request, std::chrono::milliseconds wait, Events events) const;
-    /** その要求を待つのをやめる。Events は、呼ばれている最中のものを除いて、もう呼ばれない。 */
-    void forget(Ticket ticket) const;
+    /** その要求を待つのをやめる。Events は、呼ばれている最中のものを除いて、もう呼ばれない。
+     * まだ送っていなかったなら true を返し、この後も送らない。 */
+    bool forget(Ticket ticket) const;
     /** 一度だけ答える操作を呼んで待つ。accept が false
      * を返した応答は契約に合わないものとして、接続を切る。 */
     Answer call(Outgoing request, std::chrono::milliseconds wait,

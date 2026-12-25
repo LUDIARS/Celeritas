@@ -490,6 +490,23 @@ ROUTE_CASE("a request that never left is sent once the service is up", route) {
     CHECK_EQ(never.next(), "ended not_sent pending"s);
 }
 
+TEST_CASE("a chain given up while still connecting is not sent") {
+    // 断られたと分かるまでの長さは OS で違う。つなぐ途中で期限が来ても、送っていないと言い切れる
+    const SilentPeer silent;
+    Station station("alpha");
+    station.options.local = false;
+    station.node = Node::start(station.options).node;
+    Notes notes;
+    ChainClient chains(
+        silent.seen_from(*station.node),
+        {.first_retry_ms = 20, .longest_retry_ms = 50, .give_up_ms = 200, .now_ms = {}});
+    auto request = scene_request();
+    // 期限が、応答を待つ間に来る
+    request.timing = {.wait_ms = 5000, .timeout_ms = 100, .margin_ms = 50};
+    chains.start(std::move(request), watch(notes));
+    CHECK_EQ(notes.next(), "ended not_sent pending"s);
+}
+
 ROUTE_CASE("a chain past its deadline is told as timed out", route) {
     Provider provider(route);
     provider.declaration.timeout_ms = 400;

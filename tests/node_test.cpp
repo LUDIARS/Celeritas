@@ -269,9 +269,23 @@ ROUTE_CASE("a forgotten request says nothing more", route) {
     Notes notes;
     const auto ticket = peer.send(outgoing(kWork), 10s, told(notes));
     const auto replies = kept.wait(1);
-    peer.forget(ticket);
+    CHECK(!peer.forget(ticket)); // もう送ってある
     CHECK(replies[0].finish(cbor(Json::object())));
     CHECK_EQ(line_of(peer.call(outgoing(kEcho), 5s)), "{}"s);
+    CHECK(notes.quiet());
+}
+
+TEST_CASE("a request forgotten while the connection is being made never leaves") {
+    // TCP はつながるが、TLS の返事が来ない相手
+    const SilentPeer silent;
+    Station station("alpha");
+    station.options.local = false;
+    station.node = Node::start(station.options).node;
+    const auto peer = silent.seen_from(*station.node);
+    Notes notes;
+    const auto ticket = peer.send(outgoing(kWork), 10s, told(notes));
+    CHECK(peer.forget(ticket));
+    CHECK(!peer.forget(ticket));
     CHECK(notes.quiet());
 }
 
