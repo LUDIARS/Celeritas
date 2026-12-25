@@ -1,6 +1,7 @@
 // Domain: verification
 #include "station.hpp"
 
+#include <portus/env.hpp>
 #include <portus/id.hpp>
 
 #include <algorithm>
@@ -20,7 +21,7 @@ namespace {
 /** この実行の番号。子のプロセスへは環境変数で伝わる。 */
 const std::string& run_id() {
     static const std::string id = [] {
-        if (const char* given = std::getenv("CELERITAS_TEST_RUN")) return std::string(given);
+        if (auto given = portus::get_env("CELERITAS_TEST_RUN"); !given.empty()) return given;
         auto made = portus::uuidv4();
 #ifdef _WIN32
         _putenv_s("CELERITAS_TEST_RUN", made.c_str());
