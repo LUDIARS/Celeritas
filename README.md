@@ -51,6 +51,13 @@ ctest --test-dir build -C Release --output-on-failure
 
 使う側は `add_subdirectory` か `FetchContent` で取り込み、`Celeritas::celeritas` をリンクする。Windows と Linux で動く。
 
+Windows では、Lorica の契約の実行時 (`lorica_contracts.dll`) を実行ファイルの隣に置く。無いと、起動の時点で止まる。
+
+```cmake
+add_custom_command(TARGET <サービス> POST_BUILD COMMAND_EXPAND_LISTS
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:<サービス>> $<TARGET_FILE_DIR:<サービス>>)
+```
+
 ## 計測
 
 `-DCELERITAS_BUILD_BENCH=ON` で作る。`celeritas_methods` は運び方の比較、`celeritas_round_trip` は公開の口での往復、`celeritas_stages` と `celeritas_steps` はその内訳。

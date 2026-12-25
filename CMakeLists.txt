@@ -69,6 +69,17 @@ function(celeritas_configure_target target)
 	lorica_harden_target(${target})
 endfunction()
 
+# 試験を登録する。Lorica の契約の実行時は共有ライブラリで、Windows では rpath が無いので、置き場所を PATH に足す。
+# 見つからない DLL の知らせは窓で出て、押す人の居ない CI では止まったままになる
+function(celeritas_register_test name)
+	add_test(NAME celeritas.${name} COMMAND ${ARGN})
+	set_tests_properties(celeritas.${name} PROPERTIES TIMEOUT 180)
+	if(WIN32)
+		set_tests_properties(celeritas.${name} PROPERTIES
+			ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Lorica::contracts>")
+	endif()
+endfunction()
+
 celeritas_configure_target(celeritas)
 ludiars_cxx_mark_warnings_compliant(celeritas)
 

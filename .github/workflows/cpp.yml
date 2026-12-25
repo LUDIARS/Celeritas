@@ -108,7 +108,7 @@ jobs:
   windows:
     name: windows (${{ matrix.config.name }})
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -133,4 +133,7 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Measure
-        run: ./build/bench/Release/celeritas_round_trip.exe 5000
+        timeout-minutes: 5
+        run: |
+          $env:PATH = "$PWD\build\lorica\Release;$env:PATH"
+          ./build/bench/Release/celeritas_round_trip.exe 5000
