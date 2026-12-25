@@ -257,10 +257,11 @@ std::optional<std::int64_t> ServiceCore::work() {
     settle(out);
     answer_screens(lock);
 
-    for (const auto& [key, units] : std::exchange(stops_, {})) {
-        if (!options_.stop || units.empty()) continue;
+    const auto stops = std::exchange(stops_, {});
+    for (const auto& stop : stops) {
+        if (!options_.stop || stop.second.empty()) continue;
         lock.unlock();
-        tell("stop", [&] { options_.stop(key, units); });
+        tell("stop", [this, &stop] { options_.stop(stop.first, stop.second); });
         lock.lock();
     }
     for (const auto& key : std::exchange(forgets_, {})) {

@@ -1,6 +1,7 @@
 {
   "version": 1,
   "native": [
+    {"file": "tests/consumer/main.cpp", "standard": "c++23", "includes": ["include", "tests/consumer"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00", "WITH_LAPILLI"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3", "lp-33c28e78dea6", "odeum-json-3-11-3", "odeum-boost-1-87-0"]},
     {"file": "bench/methods/endpoint_posix.cpp", "standard": "c++23", "includes": ["bench/methods"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"], "platforms": ["linux"]},
     {"file": "bench/methods/endpoint_windows.cpp", "standard": "c++23", "includes": ["bench/methods"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"], "platforms": ["windows"]},
     {"file": "bench/methods/main.cpp", "standard": "c++23", "includes": ["bench/methods"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"]},
@@ -49,7 +50,6 @@
     {"file": "testkit/main.cpp", "standard": "c++23", "includes": ["src", ".", "include"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"]},
     {"file": "testkit/station.cpp", "standard": "c++23", "includes": ["src", ".", "include"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"]},
     {"file": "tests/chain_test.cpp", "standard": "c++23", "includes": ["src", ".", "include"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"]},
-    {"file": "tests/consumer/main.cpp", "standard": "c++23", "includes": ["include", "tests/consumer"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00", "WITH_LAPILLI"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3", "lp-33c28e78dea6", "odeum-json-3-11-3", "odeum-boost-1-87-0"]},
     {"file": "tests/node_test.cpp", "standard": "c++23", "includes": ["src", ".", "include"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"]},
     {"file": "tests/process_test.cpp", "standard": "c++23", "includes": ["src", ".", "include"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"]},
     {"file": "tests/screen_test.cpp", "standard": "c++23", "includes": ["src", ".", "include"], "defines": ["NOMINMAX", "WIN32_LEAN_AND_MEAN", "_WIN32_WINNT=0x0A00"], "packages": ["lr-bf6e494bb709", "pt-5b3b5ef0da3f", "odeum-openssl-3"]},

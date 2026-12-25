@@ -45,7 +45,6 @@ void serve(Endpoint& endpoint, std::size_t channels) {
     std::vector<Partial> partial(channels);
     std::vector<std::size_t> ready;
     std::vector<char> chunk(1024 * 1024);
-    std::size_t sunk = 0;
     for (;;) {
         endpoint.wait(ready);
         for (const std::size_t channel : ready) {
@@ -62,7 +61,7 @@ void serve(Endpoint& endpoint, std::size_t channels) {
                     if (bytes.size() < total) break;
                     switch (static_cast<Command>(header.command)) {
                         case Command::echo: endpoint.send(channel, bytes.data(), total); break;
-                        case Command::sink: sunk += header.size; break;
+                        case Command::sink: break;
                         case Command::cpu: {
                             const double cpu = process_cpu_ms();
                             endpoint.send(channel, bytes_of(cpu), sizeof(cpu));
