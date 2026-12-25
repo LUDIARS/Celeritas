@@ -19,13 +19,11 @@ constexpr ContractErrors kChainErrors{
     .busy = static_cast<std::uint16_t>(ChainError::busy),
     .unavailable = static_cast<std::uint16_t>(ChainError::unavailable)};
 
-/** 画面の台帳の行に、サービスから触らせない。 */
-std::function<void(Request&&, Reply)> from_services(
-    std::uint16_t unauthenticated, std::function<void(const Request&, const Reply&)> handle) {
-    return [unauthenticated, handle = std::move(handle)](Request&& request, const Reply& reply) {
-        if (request.caller.service != kScreenService) return handle(request, reply);
-        reply.refuse({.code = unauthenticated, .message = "code reserved for screens"});
-    };
+/** 画面の台帳の行に、サービスから触らせない。断ったら true。 */
+bool poses_as_screens(const Request& request, const Reply& reply, std::uint16_t unauthenticated) {
+    if (request.caller.service != kScreenService) return false;
+    reply.refuse({.code = unauthenticated, .message = "code reserved for screens"});
+    return true;
 }
 
 } // namespace
@@ -54,29 +52,26 @@ std::vector<Operation> ChainService::operations(std::vector<ChainEntrance> entra
                             .handle = {},
                             .runs_on = entrance->runs_on};
         if (complete)
-            operation.handle =
-                from_services(entrance->errors.unauthenticated,
-                              [core = core_, entrance](const Request& request, const Reply& reply) {
-                                  core->enter(*entrance, request, reply);
-                              });
+            operation.handle = [core = core_, entrance](Request&& request, const Reply& reply) {
+                if (poses_as_screens(request, reply, entrance->errors.unauthenticated)) return;
+                core->enter(*entrance, request, reply);
+            };
         out.push_back(std::move(operation));
     }
-    out.push_back(
-        {.number = portus::kReadChainOperation,
-         .contract_versions = {portus::kChainContractVersion},
-         .errors = kChainErrors,
-         .handle = from_services(kChainErrors.unauthenticated,
-                                 [core = core_](const Request& request, const Reply& reply) {
-                                     core->read(request, reply);
-                                 })});
-    out.push_back(
-        {.number = portus::kCancelChainOperation,
-         .contract_versions = {portus::kChainContractVersion},
-         .errors = kChainErrors,
-         .handle = from_services(kChainErrors.unauthenticated,
-                                 [core = core_](const Request& request, const Reply& reply) {
-                                     core->cancel(request, reply);
-                                 })});
+    out.push_back({.number = portus::kReadChainOperation,
+                   .contract_versions = {portus::kChainContractVersion},
+                   .errors = kChainErrors,
+                   .handle = [core = core_](Request&& request, const Reply& reply) {
+                       if (poses_as_screens(request, reply, kChainErrors.unauthenticated)) return;
+                       core->read(request, reply);
+                   }});
+    out.push_back({.number = portus::kCancelChainOperation,
+                   .contract_versions = {portus::kChainContractVersion},
+                   .errors = kChainErrors,
+                   .handle = [core = core_](Request&& request, const Reply& reply) {
+                       if (poses_as_screens(request, reply, kChainErrors.unauthenticated)) return;
+                       core->cancel(request, reply);
+                   }});
     return out;
 }
 

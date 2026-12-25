@@ -29,9 +29,9 @@ void ScreenDesk::wait(Number number, ScreenAnswer answer) {
 }
 
 void ScreenDesk::join(Number number, std::string subject, ScreenSink sink) {
-    sockets_.emplace(number, Socket{.subject = std::move(subject),
-                                    .sink = std::make_shared<const ScreenSink>(std::move(sink)),
-                                    .in_use = {}});
+    auto held = std::make_shared<const ScreenSink>(std::move(sink));
+    sockets_.emplace(number,
+                     Socket{.subject = std::move(subject), .sink = std::move(held), .in_use = {}});
 }
 
 void ScreenDesk::leave(Number number) { sockets_.erase(number); }
