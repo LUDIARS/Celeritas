@@ -1,0 +1,17 @@
+{
+  "name": "connection",
+  "description": "どちらの経路でも同じ、接続 1 本のフレームの送り受け、ping、上限、身元。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)src/link/[^/]+$"
+    },
+    {
+      "pathPattern": "(^|/)include/celeritas/(?:identity|limits)\\.hpp$"
+    }
+  ],
+  "specRefs": [
+    "spec/design.md"
+  ]
+}

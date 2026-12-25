@@ -1,0 +1,95 @@
+{
+  "$comment": "層。下から経路と接続 (infrastructure)、要求とノード (domain-logic)、チェーン (application)。shared は試験と計測。ドメインの正本は spec/domains/。",
+  "layers": [
+    {
+      "glob": "src/version.cpp",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "include/celeritas/version.hpp",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "src/local/**",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "src/remote/**",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "src/link/**",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "include/celeritas/identity.hpp",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "include/celeritas/limits.hpp",
+      "layer": "infrastructure"
+    },
+    {
+      "glob": "src/session/**",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "include/celeritas/node.hpp",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "include/celeritas/operation.hpp",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "include/celeritas/outgoing.hpp",
+      "layer": "domain-logic"
+    },
+    {
+      "glob": "src/chain/**",
+      "layer": "application"
+    },
+    {
+      "glob": "include/celeritas/chain_*.hpp",
+      "layer": "application"
+    },
+    {
+      "glob": "tests/**",
+      "layer": "shared"
+    },
+    {
+      "glob": "testkit/**",
+      "layer": "shared"
+    },
+    {
+      "glob": "fuzz/**",
+      "layer": "shared"
+    },
+    {
+      "glob": "bench/**",
+      "layer": "shared"
+    }
+  ],
+  "mergeCouplingThreshold": 1,
+  "order": [
+    "infrastructure",
+    "domain-logic",
+    "application",
+    "shared"
+  ],
+  "allow": {
+    "infrastructure": [],
+    "domain-logic": [
+      "infrastructure"
+    ],
+    "application": [
+      "domain-logic",
+      "infrastructure"
+    ],
+    "shared": [
+      "application",
+      "domain-logic",
+      "infrastructure"
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "remote-route",
+  "description": "別の PC の経路。TCP の接続、TLS 1.3 の相互認証の上の WebSocket。",
+  "presetRules": [],
+  "templateRules": [],
+  "membership": [
+    {
+      "pathPattern": "(^|/)src/remote/[^/]+$"
+    }
+  ],
+  "specRefs": [
+    "spec/design.md"
+  ]
+}

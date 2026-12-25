@@ -9,5 +9,5 @@
     {"pathPattern": "(^|/)tests/version_test\\.cpp$"}
   ],
   "specRefs": ["spec/library-skeleton.md"],
-  "rationale": "用途が決まる前に、ビルド・堅牢化・審査が通る土台だけを用意する。"
+  "rationale": "ビルド・堅牢化・審査が通る土台。通信の部品は、ほかのドメインに置く。"
 }
