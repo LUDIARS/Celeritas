@@ -1,0 +1,68 @@
+name: exp
+on:
+  push:
+    branches: ['tmp/**']
+permissions:
+  contents: read
+concurrency:
+  group: exp-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  analyze:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/checkout@v4
+        with: { repository: LUDIARS/Lorica, ref: bf6e494bb709b9c567e1f73c40968e35553dffe1, path: .ci/lorica, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: LUDIARS/Portus, ref: 2753196cbdb1b20716553c546e0a4fad67d35eb8, path: .ci/portus, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: LUDIARS/Lapilli, ref: 1e0376759104bdffce5defeb1cf0125c59a135cc, path: .ci/lapilli, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: LUDIARS/Revisor, ref: 5def65e3073743441fda9f944da76d86e9b571bf, path: .ci/revisor, persist-credentials: false }
+      - name: Host
+        run: |
+          set -eu
+          T="$(cygpath -u "$RUNNER_TEMP")/host"; mkdir -p "$T"; mv .ci/* "$T/"; rm -rf .ci
+          curl -sSfL -o "$T/json.tar.xz" https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+          curl -sSfL -o "$T/boost.zip" https://github.com/boostorg/boost/releases/download/boost-1.87.0/boost-1.87.0-b2-nodocs.zip
+          echo "d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d *$T/json.tar.xz" | sha256sum -c
+          echo "40efbb1f38b8cf186fd7bb12809f561ae1c233bae0f75146862e9bfce77d0d42 *$T/boost.zip" | sha256sum -c
+          (cd "$T" && 7z x -y json.tar.xz >/dev/null && 7z x -y json.tar >/dev/null && 7z x -y boost.zip 'boost-1.87.0/boost/*' >/dev/null; ls)
+          ls "/c/Program Files/OpenSSL/include" | head; "/c/Program Files/LLVM/bin/clang++.exe" --version
+          python - <<'P'
+          import json, os
+          t = os.path.join(os.environ['RUNNER_TEMP'], 'host').replace('\\', '/')
+          inc = {'lr-bf6e494bb709': t + '/lorica/include', 'pt-2753196cbdb1': t + '/portus/cpp/include',
+                 'lp-33c28e78dea6': t + '/lapilli/native/include', 'odeum-openssl-3': 'C:/Program Files/OpenSSL/include',
+                 'odeum-json-3-11-3': t + '/json/include', 'odeum-boost-1-87-0': t + '/boost-1.87.0'}
+          for k, v in inc.items(): print(k, v, os.path.isdir(v))
+          json.dump({'version': 1, 'compilers': {'cpp': 'C:/Program Files/LLVM/bin/clang++.exe'}, 'includePackages': inc},
+                    open(t + '/praesidium.host.json', 'w'))
+          open(t + '/revisor.config.json', 'w').write('{}')
+          P
+      - name: Variants
+        run: |
+          H="$(cygpath -m "$RUNNER_TEMP")/host"
+          for f in src/chain/chain_service.cpp src/chain/screen_desk.cpp exp/*/*.cpp; do
+            echo "=== $f"
+            "/c/Program Files/LLVM/bin/clang++.exe" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-checker=core,cplusplus,unix,security,optin.cplusplus.UninitializedObject,optin.cplusplus.VirtualCall -Xanalyzer -analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling -U__clang_analyzer__ -x c++ -std=c++23 -Iinclude -Isrc -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -isystem "$H/lorica/include" -isystem "$H/portus/cpp/include" -isystem "C:/Program Files/OpenSSL/include" -include "$H/revisor/src/praesidium/native/include/praesidium/baseline.h" -- "$f" 2>&1 | grep -v "^ *[0-9 ]*|" | head -60 || true
+          done
+      - name: Praesidium
+        run: |
+          export REVISOR_CONFIG_PATH="$RUNNER_TEMP\\host\\revisor.config.json"
+          node "$RUNNER_TEMP/host/revisor/src/praesidium/cli.mjs" --repo . --base b47360f > "$RUNNER_TEMP/prae.json" || echo "rc $?"
+          python - <<'P'
+          import json, os
+          d = json.load(open(os.path.join(os.environ['RUNNER_TEMP'], 'prae.json'), encoding='utf-8'))
+          print(d['status'], d.get('reason'), d.get('reasonCode'), len(d['checks']), 'checks', len(d['findings']), 'findings', d['durationMs'])
+          print(json.dumps(d.get('coverage'), ensure_ascii=True))
+          for f in d['findings'][:20]: print(json.dumps(f))
+          for c in d['checks']:
+              if c['status'] != 'passed': print('##', json.dumps(c)[:3500])
+          P
