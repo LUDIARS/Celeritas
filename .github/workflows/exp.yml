@@ -9,7 +9,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   analyze:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
       run:
@@ -34,7 +38,12 @@ jobs:
           echo "d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d *$T/json.tar.xz" | sha256sum -c
           echo "40efbb1f38b8cf186fd7bb12809f561ae1c233bae0f75146862e9bfce77d0d42 *$T/boost.zip" | sha256sum -c
           (cd "$T" && 7z x -y json.tar.xz >/dev/null && 7z x -y json.tar >/dev/null && 7z x -y boost.zip 'boost-1.87.0/boost/*' >/dev/null; ls)
-          ls "/c/Program Files/OpenSSL/include" | head; "/c/Program Files/LLVM/bin/clang++.exe" --version
+          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath)"
+          CL="$(cygpath -m "$VS")/VC/Tools/Llvm/x64/bin/clang++.exe"
+          for c in "$CL" "C:/Program Files/LLVM/bin/clang++.exe"; do echo "$c"; "$c" --version || true; done
+          ls "$(cygpath -u "$VS")/VC/Tools/MSVC"
+          echo "CLANG=$CL" >> "$GITHUB_ENV"; export CLANG="$CL"
+          mkdir -p "$T/revisor/node_modules/@ludiars"; cp -r "$T/lapilli/packages/one-shot" "$T/revisor/node_modules/@ludiars/one-shot"
           python - <<'P'
           import json, os
           t = os.path.join(os.environ['RUNNER_TEMP'], 'host').replace('\\', '/')
@@ -42,7 +51,7 @@ jobs:
                  'lp-33c28e78dea6': t + '/lapilli/native/include', 'odeum-openssl-3': 'C:/Program Files/OpenSSL/include',
                  'odeum-json-3-11-3': t + '/json/include', 'odeum-boost-1-87-0': t + '/boost-1.87.0'}
           for k, v in inc.items(): print(k, v, os.path.isdir(v))
-          json.dump({'version': 1, 'compilers': {'cpp': 'C:/Program Files/LLVM/bin/clang++.exe'}, 'includePackages': inc},
+          json.dump({'version': 1, 'compilers': {'cpp': os.environ['CLANG']}, 'includePackages': inc},
                     open(t + '/praesidium.host.json', 'w'))
           open(t + '/revisor.config.json', 'w').write('{}')
           P
@@ -51,7 +60,7 @@ jobs:
           H="$(cygpath -m "$RUNNER_TEMP")/host"
           for f in src/chain/chain_service.cpp src/chain/screen_desk.cpp exp/*/*.cpp; do
             echo "=== $f"
-            "/c/Program Files/LLVM/bin/clang++.exe" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-checker=core,cplusplus,unix,security,optin.cplusplus.UninitializedObject,optin.cplusplus.VirtualCall -Xanalyzer -analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling -U__clang_analyzer__ -x c++ -std=c++23 -Iinclude -Isrc -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -isystem "$H/lorica/include" -isystem "$H/portus/cpp/include" -isystem "C:/Program Files/OpenSSL/include" -include "$H/revisor/src/praesidium/native/include/praesidium/baseline.h" -- "$f" 2>&1 | grep -v "^ *[0-9 ]*|" | head -60 || true
+            "$CLANG" --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-checker=core,cplusplus,unix,security,optin.cplusplus.UninitializedObject,optin.cplusplus.VirtualCall -Xanalyzer -analyzer-disable-checker=security.insecureAPI.DeprecatedOrUnsafeBufferHandling -U__clang_analyzer__ -x c++ -std=c++23 -Iinclude -Isrc -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -isystem "$H/lorica/include" -isystem "$H/portus/cpp/include" -isystem "C:/Program Files/OpenSSL/include" -include "$H/revisor/src/praesidium/native/include/praesidium/baseline.h" -- "$f" 2>&1 | grep -v "^ *[0-9 ]*|" | head -60 || true
           done
       - name: Praesidium
         run: |
