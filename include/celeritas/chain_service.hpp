@@ -131,6 +131,11 @@ public:
     [[nodiscard]] std::optional<portus::ChainContext> child_context(const portus::ChainKey& key,
                                                                     const std::string& unit) const;
 
+    /**
+     * その利用者の、終わっていないか、まだ送り終えていないチェーンがあるか。
+     * 偽なら、失効を見張らなくてよい (portus::ServiceSessionOptions::subject_busy に渡す)。
+     */
+    [[nodiscard]] bool has_work_for(const std::string& subject) const;
     /** 利用者の証明が失効した。 */
     void revoke_subject(const std::string& subject);
     /** Cernere とのセッションが切れた。 */

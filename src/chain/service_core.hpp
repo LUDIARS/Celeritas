@@ -56,6 +56,8 @@ public:
     bool restore(const portus::ChainRecord& record, const portus::ChainOperation& declaration,
                  portus::ChainRestore how);
     std::optional<portus::ChainContext> child_context(const Key& key, const std::string& unit);
+    /** 利用者の仕事が残っているか。残っている間は、失効を見張ってもらう。 */
+    bool has_work_for(const std::string& subject);
     void revoke_subject(const std::string& subject);
     void revoke_all_subjects();
 

@@ -2,6 +2,7 @@
 // 断ることと、ほかの相手にチェーンの有無を教えないこと。
 #include "testkit/chain_case.hpp"
 
+#include <atomic>
 #include <memory>
 
 using namespace celeritas;
@@ -89,6 +90,47 @@ ROUTE_CASE("a revoked user gets the end of the chain and nothing else", route) {
     });
     CHECK_EQ(notes.next(), "advanced 1=failed 1.1=running"s);
     CHECK_EQ(notes.next(), "ended finished failed"s);
+}
+
+ROUTE_CASE("a user has work until the end of the chain is sent", route) {
+    std::atomic<bool> held = false;
+    Provider provider(route);
+    // 接続の I/O の糸を止めて、続きが積まれたまま送られない所を作る
+    provider.station.on(
+        kWork,
+        [&held](Request&&, const Reply& reply) {
+            held = true;
+            held.wait(true);
+            reply.finish(cbor(Json::object()));
+        },
+        RunsOn::IoThread);
+    provider.open();
+    const OnExit release([&held] {
+        held = false;
+        held.notify_all();
+    });
+    Notes notes;
+    const Consumer client(provider);
+    ChainClient chains(client.peer, quick());
+    CHECK(!provider.chains->has_work_for("person-1"));
+    chains.start(scene_request(kPersonSecret), watch(notes));
+    CHECK_EQ(started(notes), "advanced 1=running 1.1=running"s);
+    CHECK(provider.chains->has_work_for("person-1"));
+    CHECK(!provider.chains->has_work_for("person-2"));
+
+    client.peer.send(outgoing(kWork), kUntilItComes, {});
+    CHECK(eventually([&held] { return held.load(); }));
+    // 一度に終えると、残りは最後の 1 行だけになり、台帳はもう渡し終えている
+    provider.chains->advance(kKey, [](ChainTree& tree, std::int64_t now) {
+        CHECK(tree.finish("1.1", now) == ChainChange::ok);
+        CHECK(tree.set_data(Json::object({{"scenes", 5}}), now) == ChainChange::ok);
+        CHECK(tree.finish("1", now) == ChainChange::ok);
+    });
+    CHECK(provider.chains->has_work_for("person-1")); // まだ送っていない
+    held = false;
+    held.notify_all();
+    CHECK_EQ(notes.until("ended"), "ended finished succeeded {\"scenes\":5}"s);
+    CHECK(eventually([&provider] { return !provider.chains->has_work_for("person-1"); }));
 }
 
 ROUTE_CASE("a provider that breaks the contract is given up on", route) {

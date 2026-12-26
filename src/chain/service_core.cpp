@@ -510,6 +510,16 @@ std::optional<portus::ChainContext> ServiceCore::child_context(const Key& key,
     return host_.child_context(key, unit, now());
 }
 
+bool ServiceCore::has_work_for(const std::string& subject) {
+    const std::lock_guard lock(mutex_);
+    if (host_.has_work_for(subject)) return true;
+    // 台帳が渡し終えた行も、送る直前に証明を確かめる。それまで見張りをやめさせない
+    return std::ranges::any_of(slots_, [&subject](const auto& item) {
+        const Slot& slot = item.second;
+        return slot.subject == subject && !slot.revoked && !slot.queue.empty();
+    });
+}
+
 void ServiceCore::revoke_subject(const std::string& subject) {
     {
         const std::lock_guard lock(mutex_);
