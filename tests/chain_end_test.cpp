@@ -96,3 +96,54 @@ ROUTE_CASE("a chain calls another chain back over the same connection", route) {
     provider.station.close();
     back->stop();
 }
+
+TEST_CASE("what has not been saved yet is saved before the service stops") {
+    std::atomic<bool> works = false;
+    std::atomic<int> tries = 0;
+    std::atomic<bool> ended = false;
+    Provider provider(Route::Local);
+    provider.declaration.durable = true;
+    provider.options.save = [&](const portus::ChainRecord& record) {
+        tries += 1;
+        if (works) ended = record.finished_at_ms.has_value();
+        return works.load();
+    };
+    provider.open();
+    const Consumer client(provider);
+    ChainClient chains(client.peer, quick());
+    auto request = scene_request();
+    request.durable = true;
+    chains.start(std::move(request), {});
+    CHECK_EQ(provider.notes.next(), "begin c-81"s);
+    provider.done("1.1");
+    provider.finish();
+    CHECK(eventually([&tries] { return tries > 0; })); // 書けなかったので、1 秒後にやり直すところ
+    works = true;
+    provider.station.close();
+    provider.chains->stop();
+    CHECK(ended.load());
+    const int written = tries;
+    CHECK(!provider.chains->advance(kKey, [](ChainTree&, std::int64_t) { CHECK(false); }));
+    provider.chains->stop();
+    CHECK_EQ(tries.load(), written);
+}
+
+TEST_CASE("a service whose store is broken still stops") {
+    std::atomic<bool> gave_up = false;
+    Provider provider(Route::Local);
+    provider.declaration.durable = true;
+    provider.options.save = [](const portus::ChainRecord&) { return false; };
+    provider.options.log = [&gave_up](const std::string& line) {
+        if (line.starts_with("celeritas: 止めるとき")) gave_up = true;
+    };
+    provider.open();
+    const Consumer client(provider);
+    ChainClient chains(client.peer, quick());
+    auto request = scene_request();
+    request.durable = true;
+    chains.start(std::move(request), {});
+    CHECK_EQ(provider.notes.next(), "begin c-81"s);
+    provider.station.close();
+    provider.chains->stop();
+    CHECK(gave_up.load());
+}

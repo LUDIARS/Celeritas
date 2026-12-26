@@ -176,6 +176,14 @@ b で残ること: 同じ利用者で動き、デバッガのように他のプ�
 - 何も言わなければ、途中だったものは `interrupted` で終える。
 - `resume` を渡すと、続けられるものは動いたまま戻り、サービスが `advance` で残りを進める。`begin` は呼ばれない。期限は元の要求のまま進む。
 - 続けられるかの決まりは Portus の `ChainHost::restore` が持つ。
+- 後から単位を足す仕事と、必須でない単位がある仕事は、`resume` では続かない。`ChainService::rebuild` に、自分の記録から木を組み立てる関数を渡す。呼んだ側には、変わった所だけが届く。偽なら `restore` で終える。
+
+`ChainService::stop` は、まだ書いていない記録を `save` に渡し終えてから戻る。`stop` の前に `advance` が真を返した durable なチェーンの変化は、書き残しにならない。`save` が書けなければ、やり直さずに log へ残す。
+
+利用者の証明は、Portus の `ServiceSession` が見張る。`ChainService` とは次のようにつなぐ。
+
+- `subject_revoked` に `revoke_subject`、`cut` に `revoke_all_subjects`、`subject_busy` に `has_work_for` を渡す。
+- `has_work_for` は、台帳が渡し終えて送信を待っている行も、残っている仕事に数える。送る直前にも証明を確かめるので、先に見張りをやめると、正しい結果が届かなくなる。
 
 チェーンの核 (木・台帳・封筒) は Portus のものをそのまま使う。
 

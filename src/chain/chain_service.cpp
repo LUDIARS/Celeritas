@@ -103,6 +103,12 @@ bool ChainService::restore(const portus::ChainRecord& record,
     return core_->restore(record, declaration, how);
 }
 
+bool ChainService::rebuild(const portus::ChainRecord& record,
+                           const portus::ChainOperation& declaration,
+                           const std::function<void(portus::ChainTree&, std::int64_t)>& build) {
+    return core_->rebuild(record, declaration, build);
+}
+
 bool ChainService::advance(const ChainKey& key,
                            const std::function<void(portus::ChainTree&, std::int64_t)>& act) {
     return core_->advance(key, act);
@@ -122,6 +128,9 @@ std::optional<portus::ChainContext> ChainService::child_context(const ChainKey& 
     return core_->child_context(key, unit);
 }
 
+bool ChainService::has_work_for(const std::string& subject) const {
+    return core_->has_work_for(subject);
+}
 void ChainService::revoke_subject(const std::string& subject) { core_->revoke_subject(subject); }
 
 void ChainService::revoke_all_subjects() { core_->revoke_all_subjects(); }

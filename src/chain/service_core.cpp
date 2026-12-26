@@ -54,9 +54,17 @@ void ServiceCore::run() {
 }
 
 void ServiceCore::stop() {
+    std::call_once(stop_once_, [this] { finish(); });
+}
+
+void ServiceCore::finish() {
     ticker_->stop();
     Lock lock(mutex_);
     stopped_ = true;
+    // ここから先は木が進まない。まだ書いていないものを、1 回ずつ書いて終える
+    for (const auto& [key, at] : std::exchange(saves_, {})) {
+        if (!write(key, lock)) log("celeritas: 止めるときに、チェーンを保存できなかった");
+    }
     // Reply と source が互いに持ち合ったまま残らないように、送り先を放す
     slots_.clear();
     held_.clear();
@@ -310,33 +318,39 @@ void ServiceCore::write_due(Lock& lock) {
     }
     for (const auto& key : ready) {
         saves_.erase(key);
-        const auto record = host_.record(key);
-        auto answers = std::exchange(held_[key], {});
-        held_.erase(key);
-        if (!record) { // 保持が終わった。書く物はもう無い
-            for (const auto& answer : answers) answer();
-            continue;
-        }
-        bool written = false;
-        writing_.insert(key);
-        lock.unlock();
-        tell("save", [&] { written = options_.save(*record); });
-        lock.lock();
-        writing_.erase(key);
-        if (!written) {
-            log("celeritas: チェーンを保存できなかった。やり直す");
-            saves_[key] = now() + kSaveRetryMs;
-            auto& waiting = held_[key];
-            waiting.insert(waiting.begin(), std::make_move_iterator(answers.begin()),
-                           std::make_move_iterator(answers.end()));
-            continue;
-        }
-        for (const auto& answer : answers) answer();
-        Output out;
-        host_.saved(key, record->envelope.seq, now(), out);
-        settle(out);
-        answer_screens(lock);
+        if (write(key, lock)) continue;
+        log("celeritas: チェーンを保存できなかった。やり直す");
+        saves_[key] = now() + kSaveRetryMs;
     }
+}
+
+/** 今の姿を 1 回書き、書けたら、それを待っていた答えを出す。 */
+bool ServiceCore::write(const Key& key, Lock& lock) {
+    const auto record = host_.record(key);
+    auto answers = std::exchange(held_[key], {});
+    held_.erase(key);
+    if (!record) { // 保持が終わった。書く物はもう無い
+        for (const auto& answer : answers) answer();
+        return true;
+    }
+    bool written = false;
+    writing_.insert(key);
+    lock.unlock();
+    tell("save", [&] { written = options_.save(*record); });
+    lock.lock();
+    writing_.erase(key);
+    if (!written) {
+        auto& waiting = held_[key];
+        waiting.insert(waiting.begin(), std::make_move_iterator(answers.begin()),
+                       std::make_move_iterator(answers.end()));
+        return false;
+    }
+    for (const auto& answer : answers) answer();
+    Output out;
+    host_.saved(key, record->envelope.seq, now(), out);
+    settle(out);
+    answer_screens(lock);
+    return true;
 }
 
 /** durable なら、受けたことを保存してから答える。answer は錠の中で呼ばれる。 */
@@ -398,7 +412,7 @@ void ServiceCore::abandon(const Key& key) {
 bool ServiceCore::advance(const Key& key, const Act& act) {
     {
         const std::lock_guard lock(mutex_);
-        auto* tree = host_.tree(key);
+        auto* tree = stopped_ ? nullptr : host_.tree(key);
         if (tree == nullptr) return false;
         act(*tree, now());
         Output out;
@@ -504,10 +518,34 @@ bool ServiceCore::restore(const portus::ChainRecord& record,
     return usable;
 }
 
+bool ServiceCore::rebuild(const portus::ChainRecord& record,
+                          const portus::ChainOperation& declaration, const Act& build) {
+    {
+        const std::lock_guard lock(mutex_);
+        const auto at = now();
+        Output out;
+        const auto run = [&build, at](portus::ChainTree& tree) { build(tree, at); };
+        if (!host_.rebuild(record, declaration, run, at, out)) return false;
+        settle(out);
+    }
+    poke();
+    return true;
+}
+
 std::optional<portus::ChainContext> ServiceCore::child_context(const Key& key,
                                                                const std::string& unit) {
     const std::lock_guard lock(mutex_);
     return host_.child_context(key, unit, now());
+}
+
+bool ServiceCore::has_work_for(const std::string& subject) {
+    const std::lock_guard lock(mutex_);
+    if (host_.has_work_for(subject)) return true;
+    // 台帳が渡し終えた行も、送る直前に証明を確かめる。それまで見張りをやめさせない
+    return std::ranges::any_of(slots_, [&subject](const auto& item) {
+        const Slot& slot = item.second;
+        return slot.subject == subject && !slot.revoked && !slot.queue.empty();
+    });
 }
 
 void ServiceCore::revoke_subject(const std::string& subject) {
