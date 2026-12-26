@@ -18,7 +18,7 @@ env:
   LORICA_REF: bf6e494bb709b9c567e1f73c40968e35553dffe1
   LAPILLI_REF: 1e0376759104bdffce5defeb1cf0125c59a135cc
   # praesidium は praesidium.json の包みの名前と同じ commit で調べる
-  PORTUS_REF: 2753196cbdb1b20716553c546e0a4fad67d35eb8
+  PORTUS_REF: 670817f098632c3e4cc9a81fa13ccc78eb7db628
   LAPILLI_CHECK_REF: 33c28e78dea6d89ffecc83e1b7732b8b772da4bf
   REVISOR_REF: 5def65e3073743441fda9f944da76d86e9b571bf
 
