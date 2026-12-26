@@ -108,10 +108,16 @@ public:
     /** 画面の WebSocket がつながった。利用者が失効したら、sink.close を呼ぶ。 */
     [[nodiscard]] ScreenConnection connect_screen(std::string subject, ScreenSink sink);
 
-    /** 起動時に、Node を始める前に呼ぶ。途中だったチェーンは interrupted
-     * で終える。偽なら記録が使えない。 */
+    /**
+     * 起動時に、Node を始める前に呼ぶ。偽なら記録が使えない。
+     * 途中だったチェーンは interrupted で終える。how が resume
+     * なら、続けられるものは動いたまま戻る。 続いたかは advance で木の finished()
+     * を見て分かる。begin は呼ばれないので、残りは advance で進めて終える。続けられない場合は
+     * portus::ChainHost::restore にある。
+     */
     [[nodiscard]] bool restore(const portus::ChainRecord& record,
-                               const portus::ChainOperation& declaration);
+                               const portus::ChainOperation& declaration,
+                               portus::ChainRestore how = portus::ChainRestore::interrupt);
 
     /** 木を進め、送れるものを送る。保持が終わった・知らない key なら false で、act を呼ばない。 */
     bool advance(const portus::ChainKey& key,

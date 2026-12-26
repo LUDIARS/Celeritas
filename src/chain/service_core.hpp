@@ -52,7 +52,9 @@ public:
     //---- 木と失効
 
     bool advance(const Key& key, const Act& act);
-    bool restore(const portus::ChainRecord& record, const portus::ChainOperation& declaration);
+    /** 保存した記録から戻す。偽なら記録が使えない。 */
+    bool restore(const portus::ChainRecord& record, const portus::ChainOperation& declaration,
+                 portus::ChainRestore how);
     std::optional<portus::ChainContext> child_context(const Key& key, const std::string& unit);
     void revoke_subject(const std::string& subject);
     void revoke_all_subjects();

@@ -99,8 +99,8 @@ ScreenConnection ChainService::connect_screen(std::string subject, ScreenSink si
 }
 
 bool ChainService::restore(const portus::ChainRecord& record,
-                           const portus::ChainOperation& declaration) {
-    return core_->restore(record, declaration);
+                           const portus::ChainOperation& declaration, portus::ChainRestore how) {
+    return core_->restore(record, declaration, how);
 }
 
 bool ChainService::advance(const ChainKey& key,

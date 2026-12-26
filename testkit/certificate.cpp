@@ -27,11 +27,14 @@ Pem make_self_signed(const char* host, long not_before, long not_after) {
     X509_gmtime_adj(X509_getm_notBefore(cert), not_before);
     X509_gmtime_adj(X509_getm_notAfter(cert), not_after);
     X509_set_pubkey(cert, key);
-    X509_NAME* name = X509_get_subject_name(cert);
+    // 証明書の中の名前は OpenSSL 4 では書き換えられない。自分の名前を作って写す
+    X509_NAME* name = X509_NAME_new();
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 読み替え (§C2.5)
     const auto* host_bytes = reinterpret_cast<const unsigned char*>(host);
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, host_bytes, -1, -1, 0);
+    X509_set_subject_name(cert, name);
     X509_set_issuer_name(cert, name);
+    X509_NAME_free(name);
     X509V3_CTX v3;
     X509V3_set_ctx_nodb(&v3);
     X509V3_set_ctx(&v3, cert, cert, nullptr, nullptr, 0);
