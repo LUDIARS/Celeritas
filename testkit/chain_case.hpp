@@ -74,6 +74,7 @@ struct Provider {
                                                     .begin = begin}}))
             station.options.operations.push_back(std::move(operation));
     }
+    /** 口を開けて、呼ぶ側を待つ。 */
     void open() {
         if (!chains) prepare();
         station.open(route);
