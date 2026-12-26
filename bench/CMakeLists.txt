@@ -1,0 +1,11 @@
+if(NOT TARGET celeritas_test_support)
+	message(FATAL_ERROR "Celeritas: 計測は試験の部品を使う。CELERITAS_BUILD_TESTS=ON も付ける")
+endif()
+# round_trip: 公開の口での往復 / stages: 糸の受け渡し / steps: 1 つの糸の中の仕事 / methods: 運び方の比較
+foreach(name round_trip stages steps)
+	add_executable(celeritas_${name} ${name}.cpp ../testkit/station.cpp ../testkit/certificate.cpp)
+	target_include_directories(celeritas_${name} PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
+	target_link_libraries(celeritas_${name} PRIVATE celeritas OpenSSL::Crypto ludiars_cxx_usage ludiars_cxx_warnings)
+	celeritas_configure_target(celeritas_${name})
+endforeach()
+add_subdirectory(methods)
