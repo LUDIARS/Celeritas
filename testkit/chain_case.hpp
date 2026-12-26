@@ -64,7 +64,8 @@ struct Provider {
             notes.add("begin " + key.chain);
         };
     }
-    void open() {
+    /** 口を開ける前の用意。保存した記録を戻すなら、この後で戻してから open を呼ぶ。 */
+    void prepare() {
         chains = std::make_unique<ChainService>(options);
         for (auto& operation : chains->operations({{.declaration = declaration,
                                                     .errors = kErrors,
@@ -72,6 +73,9 @@ struct Provider {
                                                     .check = check,
                                                     .begin = begin}}))
             station.options.operations.push_back(std::move(operation));
+    }
+    void open() {
+        if (!chains) prepare();
         station.open(route);
     }
     /** 張ってある接続を切り、また受け付ける。 */

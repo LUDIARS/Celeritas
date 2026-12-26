@@ -12,7 +12,7 @@ function(celeritas_add_test name)
 endfunction()
 
 celeritas_add_test(node node_refusal_test.cpp node_lost_test.cpp node_life_test.cpp)
-celeritas_add_test(chain chain_refusal_test.cpp chain_lost_test.cpp chain_cancel_test.cpp chain_end_test.cpp)
+celeritas_add_test(chain chain_refusal_test.cpp chain_lost_test.cpp chain_resume_test.cpp chain_cancel_test.cpp chain_end_test.cpp)
 celeritas_add_test(screen screen_end_test.cpp screen_socket_test.cpp)
 celeritas_add_test(process ../testkit/child_${celeritas_os}.cpp)
 celeritas_add_test(unit)

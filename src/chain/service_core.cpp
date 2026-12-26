@@ -489,11 +489,18 @@ void ServiceCore::cancel(const Request& request, const Reply& reply) {
 //---- 木と失効
 
 bool ServiceCore::restore(const portus::ChainRecord& record,
-                          const portus::ChainOperation& declaration) {
-    const std::lock_guard lock(mutex_);
-    Output out;
-    const bool usable = host_.restore(record, declaration, now(), out);
-    settle(out);
+                          const portus::ChainOperation& declaration, portus::ChainRestore how) {
+    bool usable = false;
+    bool goes_on = false;
+    {
+        const std::lock_guard lock(mutex_);
+        Output out;
+        usable = host_.restore(record, declaration, now(), out, how);
+        settle(out);
+        const auto* tree = usable ? host_.tree(record.key) : nullptr;
+        goes_on = tree != nullptr && !tree->finished();
+    }
+    if (goes_on) poke(); // 時計の糸は、期限がまだ無いと思って眠っている
     return usable;
 }
 
