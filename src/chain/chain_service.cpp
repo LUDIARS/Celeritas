@@ -103,6 +103,12 @@ bool ChainService::restore(const portus::ChainRecord& record,
     return core_->restore(record, declaration, how);
 }
 
+bool ChainService::rebuild(const portus::ChainRecord& record,
+                           const portus::ChainOperation& declaration,
+                           const std::function<void(portus::ChainTree&, std::int64_t)>& build) {
+    return core_->rebuild(record, declaration, build);
+}
+
 bool ChainService::advance(const ChainKey& key,
                            const std::function<void(portus::ChainTree&, std::int64_t)>& act) {
     return core_->advance(key, act);

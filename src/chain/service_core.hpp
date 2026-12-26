@@ -55,6 +55,9 @@ public:
     /** 保存した記録から戻す。偽なら記録が使えない。 */
     bool restore(const portus::ChainRecord& record, const portus::ChainOperation& declaration,
                  portus::ChainRestore how);
+    /** 途中だったチェーンの木を build で作り直して続ける。偽なら何も残らない。 */
+    bool rebuild(const portus::ChainRecord& record, const portus::ChainOperation& declaration,
+                 const Act& build);
     std::optional<portus::ChainContext> child_context(const Key& key, const std::string& unit);
     /** 利用者の仕事が残っているか。残っている間は、失効を見張ってもらう。 */
     bool has_work_for(const std::string& subject);
@@ -77,6 +80,7 @@ private:
     using Lock = std::unique_lock<std::mutex>;
 
     portus::ChainHostOptions host_options();
+    void finish();
     [[nodiscard]] std::int64_t now() const { return options_.now_ms(); }
     void log(const std::string& message) const noexcept;
     void poke() const;
@@ -130,6 +134,7 @@ private:
     void tell(const char* name, Call call) const noexcept;
     void answer_screens(Lock& lock);
     void write_due(Lock& lock);
+    bool write(const Key& key, Lock& lock);
 
     ChainServiceOptions options_;
     std::function<bool(const std::string&)> subject_valid_; // 呼び出し側のもの
@@ -151,6 +156,7 @@ private:
     std::mutex dropped_mutex_; // Source はどの錠の下でも壊れうるので、別に持つ
     std::vector<std::uint64_t> dropped_;
 
+    std::once_flag stop_once_;
     std::unique_ptr<Ticker> ticker_;
 };
 

@@ -16,8 +16,9 @@
 //   - check と begin は働き手の糸 (runs_on が IoThread なら接続の I/O の糸) から呼ばれる
 //   - stop・save・forget と、画面への answer と sink は、ここの糸 1
 //   本から順に呼ばれる。長く待つと、期限と push が遅れる
-//   - ChainHostOptions::subject_valid と、advance
-//   に渡した関数は、錠を持ったまま呼ばれる。その中からこの部品を呼ばない
+//   - 止めるときだけは、save と画面への answer を、stop を呼んだ糸から呼ぶ
+//   - ChainHostOptions::subject_valid と、advance と rebuild に渡した関数は、錠を持ったまま
+//     呼ばれる。その中からこの部品を呼ばない
 #pragma once
 
 #include <celeritas/chain_screen.hpp>
@@ -118,8 +119,20 @@ public:
     [[nodiscard]] bool restore(const portus::ChainRecord& record,
                                const portus::ChainOperation& declaration,
                                portus::ChainRestore how = portus::ChainRestore::interrupt);
+    /**
+     * 途中だったチェーンの木を、サービスの記録から作り直して続ける。restore と同じ頃に呼ぶ。
+     * 後から単位を足す仕事と、必須でない単位がある仕事は、resume では続かないので、こちらを使う。
+     *
+     * build は、根が accepted だけの木を、止まる前と同じ順に組み立てる。
+     * 止まっている間に終わっていれば、終わりまで進めてよい。begin は呼ばれない。残りは advance で。
+     *
+     * 偽なら何も残っていないので、restore で終える。続かない場合は portus::ChainHost にある。
+     */
+    [[nodiscard]] bool rebuild(
+        const portus::ChainRecord& record, const portus::ChainOperation& declaration,
+        const std::function<void(portus::ChainTree& tree, std::int64_t now_ms)>& build);
 
-    /** 木を進め、送れるものを送る。保持が終わった・知らない key なら false で、act を呼ばない。 */
+    /** 木を進め、送れるものを送る。知らない key と stop の後は、act を呼ばずに false。 */
     bool advance(const portus::ChainKey& key,
                  const std::function<void(portus::ChainTree& tree, std::int64_t now_ms)>& act);
     using Advance = std::function<bool(
@@ -141,7 +154,12 @@ public:
     /** Cernere とのセッションが切れた。 */
     void revoke_all_subjects();
 
-    /** 糸を止める。この後は期限も push も進まない。Node を止めた後に呼ぶ。重ねて呼んでよい。 */
+    /**
+     * まだ書いていない記録を save に渡し終えてから止まる。stop の前に advance が真を返した変化は、
+     * どれも一度は save に渡る。save が false を返したら、やり直さずに log に残す。
+     * この後は期限も push も進まない。Node を止めた後に呼ぶ。重ねて呼んでよい。
+     * save が使う台帳は、この後で閉じる。呼ばずに片付けると、デストラクタが同じことをする。
+     */
     void stop();
 
 private:
