@@ -29,6 +29,7 @@ add_library(celeritas STATIC
 	src/local/offer.cpp
 	src/local/handshake.cpp
 	src/local/reactor.cpp
+	src/local/pipe_route.cpp
 	src/local/ring_route.cpp
 	src/local/local_host.cpp
 	src/remote/dialer.cpp

@@ -42,18 +42,20 @@ void Inbound::on_request(portus::ServiceFrame&& frame) {
         const auto lock = brief_lock(mutex_);
         if (exchanges_.contains(frame.request_id)) return link_->close("使用中の requestId の重複");
         if (!refusal &&
-            (unanswered_ >= services_->max_unanswered || pending_ >= services_->max_pending)) {
+            (draining_ || unanswered_ >= services_->max_unanswered ||
+             pending_ >= services_->max_pending)) {
             refusal = Refusal{
                 .code = operation->errors.busy, .retryable = true, .message = "too many requests"};
         }
         if (!refusal) {
             exchange = std::make_shared<Exchange>(frame.request_id, operation->errors);
             exchanges_.emplace(exchange->id, exchange);
+            last_accepted_id_ = exchange->id;
             ++unanswered_;
         }
     }
     if (refusal) {
-        link_->send(Kind::error, frame.request_id, error_body(*refusal));
+        link_->send(Kind::error, frame.request_id, error_body(*refusal), true);
         return;
     }
     Job job{.operation = operation,
@@ -76,6 +78,11 @@ void Inbound::on_request(portus::ServiceFrame&& frame) {
         reply.refuse(
             {.code = operation->errors.busy, .retryable = true, .message = "too many requests"});
     }
+}
+
+void Inbound::on_goaway(std::uint16_t, std::uint16_t) {
+    const auto lock = brief_lock(mutex_);
+    draining_ = true;
 }
 
 std::optional<Refusal> Inbound::admit(const portus::ServiceRequestView& view,
@@ -170,7 +177,7 @@ void Inbound::respond(const ExchangePtr& exchange, std::string_view body, PushSo
     } else {
         retire(exchange, freed);
     }
-    link_->send(Kind::response, exchange->id, body);
+    link_->send(Kind::response, exchange->id, body, !more);
     if (more) queue_push(exchange);
 }
 
@@ -188,7 +195,7 @@ void Inbound::refuse(const ExchangePtr& exchange, Refusal refusal) {
     if (exchange->stage != Stage::Unanswered) return;
     --unanswered_;
     retire(exchange, freed);
-    link_->send(Kind::error, exchange->id, body);
+    link_->send(Kind::error, exchange->id, body, true);
 }
 
 void Inbound::release(const ExchangePtr& exchange) {
@@ -252,8 +259,9 @@ void Inbound::pump() {
         const auto lock = brief_lock(mutex_);
         exchange->taking = false;
         if (exchange->stage != Stage::Pending) continue;
-        if (push) link_->send(Kind::push, exchange->id, push->body);
-        if ((push && push->last) || exchange->released) {
+        const bool finished = (push && push->last) || exchange->released;
+        if (push) link_->send(Kind::push, exchange->id, push->body, finished);
+        if (finished) {
             --pending_;
             retire(exchange, freed);
         } else if (push && !exchange->queued) {

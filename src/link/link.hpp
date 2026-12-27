@@ -1,10 +1,10 @@
 // Domain: connection
-// 相手を確かめ終えた接続 1 本の、フレームの送り受け (内部)。
-//   ping と
-//   pong、フレームの違反での切断をここで済ませ、残りのフレームだけを渡す。どちらの経路でも同じ物を使う。
+// 相手を確かめ終えた接続 1 本の、wire v4 フレームの送り受け (内部)。
+//   ping と pong (独立した 16bit pingSeq 空間)、GOAWAY、チャンク分割・再構築、フレーム違反での
+//   切断をここで済ませ、揃った論理フレームだけを渡す。どちらの経路でも同じ物を使う。
 //
-// Thread-safety: send・close・buffered・post・peer はどの糸からでも呼べる。Events は I/O
-// の糸から重ならずに呼ぶ。 send と close の中から Events を呼ばない。
+// Thread-safety: send・send_goaway・close・buffered・post・peer はどの糸からでも呼べる。
+// Events は I/O の糸から重ならずに呼ぶ。send と close の中から Events を呼ばない。
 #pragma once
 
 #include "route.hpp"
@@ -22,6 +22,9 @@
 
 namespace celeritas::detail {
 
+/** 論理 body の上限計算で差し引く旧 v3 互換マージン (1 MiB - 5 = 1,048,571 B を維持)。 */
+inline constexpr std::size_t kLogicalBodyMargin = 5;
+
 struct PeerIdentity {
     std::string service{};
     PeerKey key{};
@@ -30,7 +33,8 @@ struct PeerIdentity {
 class Link : public RouteSink, public std::enable_shared_from_this<Link> {
 public:
     struct Events {
-        std::function<void(portus::ServiceFrame&& frame)> frame{}; // ping と pong は渡さない
+        std::function<void(portus::ServiceFrame&& frame)> frame{}; // ping・pong・goaway は渡さない
+        std::function<void(std::uint16_t last_accepted_id, std::uint16_t reason_code)> goaway{};
         std::function<void()> drained{};
         std::function<void(const std::string& reason)> closed{}; // 一度だけ、最後に
     };
@@ -39,15 +43,22 @@ public:
 
     /** I/O の糸から一度だけ呼ぶ。 */
     void open(Events events);
-    /** 閉じているか、上限を超える body なら false。 */
-    bool send(portus::ServiceFrameKind kind, std::uint32_t request_id, std::string_view body);
+    /** 閉じているか、上限を超える body なら false。frameBudget 超えは自動でチャンク分割して送る。 */
+    bool send(portus::ServiceFrameKind kind, std::uint16_t request_id, std::string_view body,
+              bool end_stream = true);
+    /** GOAWAY を送る (新規 requestId の受付停止・安全ドレイン開始の通知)。 */
+    bool send_goaway(std::uint16_t last_accepted_id, std::uint16_t reason_code);
     void close(const std::string& reason) { route_->shut(reason); }
     [[nodiscard]] std::size_t buffered() const { return route_->buffered(); }
     void post(std::function<void()> task) { route_->post(std::move(task)); }
     [[nodiscard]] const PeerIdentity& peer() const { return peer_; }
     [[nodiscard]] Route route() const { return route_->route(); }
+    [[nodiscard]] std::size_t frame_budget() const {
+        return route_->route() == Route::Local ? limits_.local_frame_budget
+                                               : limits_.remote_frame_budget;
+    }
     [[nodiscard]] std::size_t max_body() const {
-        return limits_.max_frame_length - portus::kServiceFrameMinLength;
+        return limits_.max_frame_length - kLogicalBodyMargin;
     }
 
 private:
@@ -59,21 +70,19 @@ private:
     void on_frame(portus::ServiceFrame&& frame);
     void watch(std::chrono::milliseconds delay);
     void check_alive();
+    [[nodiscard]] std::uint16_t next_ping_id() noexcept;
 
     const std::shared_ptr<ByteRoute> route_;
     const PeerIdentity peer_;
     const ConnectionLimits limits_;
     // ここから下は I/O の糸だけが触る
     portus::ServiceFrameReader reader_;
+    portus::ServiceFrameReassembler reassembler_;
     std::shared_ptr<Events> events_;
     Clock::time_point last_frame_{};
     Clock::time_point pong_due_{};
-    std::uint32_t ping_id_ = 0;
+    std::uint16_t ping_id_ = 0; // 1..65535 (requestId 空間と完全独立)
     bool awaiting_pong_ = false;
 };
-
-/** フレームの先頭 (length・kind・requestId) を作る。body_size は上限を確かめてから渡す。 */
-[[nodiscard]] std::string frame_head(portus::ServiceFrameKind kind, std::uint32_t request_id,
-                                     std::size_t body_size);
 
 } // namespace celeritas::detail

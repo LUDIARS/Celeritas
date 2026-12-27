@@ -33,6 +33,8 @@ public:
     /** done の後に、短い中身を 1 つずつやり取りする。 */
     [[nodiscard]] bool seal(std::string_view plain);
     [[nodiscard]] std::optional<std::string> open();
+    /** TLS レコードの後ろに残った未読バイトを取り出す (IPC 経路切替時の取りこぼし防止)。 */
+    [[nodiscard]] std::string take_leftover();
 
     [[nodiscard]] const portus::TlsPeer& peer() const { return *peer_; }
 

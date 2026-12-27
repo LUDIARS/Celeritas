@@ -1,7 +1,7 @@
 // Domain: local-route
 // 同じ PC のプロセスとの管と、それを 1 本の糸で待つ仕組み (内部)。Linux では AF_UNIX、Windows
-// では名前付きパイプ。 管は、相手を確かめるやり取りと、眠った相手を起こす 1
-// バイトと、相手が落ちたことの検出にだけ使う。中身は共有メモリで運ぶ。
+// では名前付きパイプ。既定の IPC 経路では認証後にフレームをそのまま運び、共有メモリ opt-in 時は
+// 確かめと起床・切断検出に使う。
 //
 // OS による確かめ:
 // 待ち受けには、自分と同じ利用者だけがつなげる。つないだ後にも、相手のプロセスの利用者が自分と同じかを、
@@ -27,7 +27,14 @@ namespace celeritas::detail {
 
 struct PipeEvents {
     std::function<void(std::string_view bytes)> received{};
-    std::function<void()> closed{}; // 相手が閉じたか落ちた。一度だけ。close を呼んだ後は来ない
+    std::function<void()> writable{}; // write_some が詰まった後、再び書けるようになった
+    std::function<void()> closed{};   // 相手が閉じたか落ちた。一度だけ。close を呼んだ後は来ない
+};
+
+struct PipeWriteResult {
+    std::size_t written = 0;
+    bool would_block = false;
+    bool failed = false;
 };
 
 class Pipe {
@@ -41,6 +48,10 @@ public:
     virtual void listen(PipeEvents events) = 0;
     /** 確かめるやり取り (合計で数 KiB) を送る。待たずに送り切れなければ false。 */
     [[nodiscard]] virtual bool write(std::string_view bytes) = 0;
+    /** 待たずに入る分だけ送る (IPC 経路のストリーミング送信用)。I/O の糸から呼ぶ。 */
+    [[nodiscard]] virtual PipeWriteResult write_some(std::string_view bytes) = 0;
+    /** 書き込み可能通知の有効・無効を切り替える。I/O の糸から呼ぶ。 */
+    virtual void watch_writable(bool enabled) = 0;
     /** 1 バイトを送る。送れなくても待たない (前の 1
      * バイトがまだ届いていないだけなので、相手は起きる)。 */
     virtual void ring_bell() noexcept = 0;

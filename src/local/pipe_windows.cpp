@@ -156,6 +156,28 @@ public:
         return ::GetOverlappedResult(handle_.get(), &overlapped, &size, TRUE) &&
                size == bytes.size();
     }
+    PipeWriteResult write_some(std::string_view bytes) override {
+        if (bytes.empty()) return {};
+        if (shut_ || !handle_) return {.written = 0, .would_block = false, .failed = true};
+        if (writing_) return {.written = 0, .would_block = true, .failed = false};
+        const std::size_t chunk = std::min<std::size_t>(bytes.size(), kPipeBuffer);
+        write_buf_.assign(bytes.data(), chunk);
+        write_waiting_.overlapped = OVERLAPPED{};
+        write_waiting_.done = [this](bool ok, DWORD size) { on_write(ok, size); };
+        write_waiting_.keep = shared_from_this();
+        writing_ = true;
+        ++*outstanding_;
+        if (::WriteFile(handle_.get(), write_buf_.data(), static_cast<DWORD>(write_buf_.size()),
+                        nullptr, &write_waiting_.overlapped) ||
+            ::GetLastError() == ERROR_IO_PENDING) {
+            return {.written = chunk, .would_block = chunk < bytes.size(), .failed = false};
+        }
+        writing_ = false;
+        --*outstanding_;
+        const auto keep = std::exchange(write_waiting_.keep, nullptr);
+        return {.written = 0, .would_block = false, .failed = true};
+    }
+    void watch_writable(bool) override {}
     void ring_bell() noexcept override {
         const std::lock_guard lock(bell_mutex_);
         if (!handle_) return;
@@ -171,10 +193,10 @@ public:
         if (std::exchange(shut_, true)) return;
         ::CancelIoEx(handle_.get(), nullptr);
         settle_bell();
-        // 相手の読み取りを終わらせる。待っている読み取りの完了が、最後の参照を放す
+        // 相手の読み取り・書き込みを終わらせる。待っている完了が、最後の参照を放す
         const std::lock_guard lock(bell_mutex_);
         ::DisconnectNamedPipe(handle_.get());
-        if (!reading_) handle_.reset();
+        if (!reading_ && !writing_) handle_.reset();
     }
     /** 相手のプロセスへ写す。相手の権限が上で開けないときは、自分の番号を伝えて取りに来てもらう。
      */
@@ -236,12 +258,22 @@ private:
         reading_ = false;
         if (shut_) {
             const std::lock_guard lock(bell_mutex_);
-            handle_.reset();
+            if (!writing_) handle_.reset();
             return;
         }
         if (!ok || size == 0) return fail();
         if (const auto events = events_) events->received(std::string_view(buffer_.data(), size));
         read();
+    }
+    void on_write(bool ok, DWORD size) {
+        writing_ = false;
+        if (shut_) {
+            const std::lock_guard lock(bell_mutex_);
+            if (!reading_) handle_.reset();
+            return;
+        }
+        if (!ok || size != write_buf_.size()) return fail();
+        if (const auto events = events_; events && events->writable) events->writable();
     }
     void fail() {
         const auto events = events_;
@@ -255,11 +287,14 @@ private:
     const std::shared_ptr<std::size_t> outstanding_;
     std::shared_ptr<PipeEvents> events_;
     Waiting waiting_;
+    Waiting write_waiting_;
+    std::string write_buf_;
     std::array<char, kReadBuffer> buffer_{};
     std::mutex bell_mutex_; // bell_ と、閉じることとの競合を守る
     OVERLAPPED bell_{};
     bool bell_pending_ = false;
     bool reading_ = false;
+    bool writing_ = false;
     bool shut_ = false;
 };
 

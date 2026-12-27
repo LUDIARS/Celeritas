@@ -214,6 +214,12 @@ TEST_CASE("deadlines come in the order of their times, and cancelled ones do not
 
 TEST_CASE("a peer that stops answering pings is cut, and one that answers is kept") {
     using Kind = portus::ServiceFrameKind;
+    const auto ping_wire = [](std::uint16_t id) {
+        return *portus::encode_service_frame(Kind::ping, id, {}, false);
+    };
+    const auto pong_wire = [](std::uint16_t id) {
+        return *portus::encode_service_frame(Kind::pong, id, {}, false);
+    };
     std::string closed;
     const auto answering = std::make_shared<PaperRoute>();
     const auto silent = std::make_shared<PaperRoute>();
@@ -226,29 +232,71 @@ TEST_CASE("a peer that stops answering pings is cut, and one that answers is kep
         const auto link = std::make_shared<Link>(
             route, PeerIdentity{},
             ConnectionLimits{.ping_interval = 1ms, .pong_timeout = pong_timeout});
-        link->open({.frame = {}, .drained = {}, .closed = [&closed](const std::string& reason) {
-                        closed = reason;
-                    }});
+        link->open({.frame = {},
+                    .goaway = {},
+                    .drained = {},
+                    .closed = [&closed](const std::string& reason) { closed = reason; }});
         return link;
     };
     const auto kept = open(answering, 1h);
-    for (std::uint32_t round = 1; round <= 3; ++round) {
+    for (std::uint16_t round = 1; round <= 3; ++round) {
         answering->pass();
-        CHECK_EQ(answering->sent(), frame_head(Kind::ping, round, 0));
-        answering->to->on_bytes(frame_head(Kind::pong, round, 0));
+        CHECK_EQ(answering->sent(), ping_wire(round));
+        answering->to->on_bytes(pong_wire(round));
     }
     // 相手の ping には、同じ番号で返す
-    answering->to->on_bytes(frame_head(Kind::ping, 77, 0));
-    CHECK_EQ(answering->sent(), frame_head(Kind::pong, 77, 0));
+    answering->to->on_bytes(ping_wire(77));
+    CHECK_EQ(answering->sent(), pong_wire(77));
     CHECK_EQ(closed, ""s);
 
     const auto cut = open(silent, 1ms);
     silent->pass();
-    CHECK_EQ(silent->sent(), frame_head(Kind::ping, 1, 0));
-    silent->to->on_bytes(frame_head(Kind::pong, 9, 0)); // 番号の違う pong は数えない
+    CHECK_EQ(silent->sent(), ping_wire(1));
+    silent->to->on_bytes(pong_wire(9)); // 番号の違う pong は数えない
     CHECK_EQ(closed, ""s);
     silent->pass();
     CHECK_EQ(closed, "pong が返らない"s);
+}
+
+TEST_CASE("link chunks large logical bodies and handles GOAWAY") {
+    using Kind = portus::ServiceFrameKind;
+    const auto route = std::make_shared<PaperRoute>();
+    std::vector<portus::ServiceFrame> received;
+    std::uint16_t ga_last = 0;
+    std::uint16_t ga_reason = 0;
+    std::string closed;
+    const auto link = std::make_shared<Link>(
+        route, PeerIdentity{},
+        ConnectionLimits{.local_frame_budget = portus::kServiceBudgetIpv6Min,
+                         .ping_interval = 1h,
+                         .pong_timeout = 1h});
+    const OnExit shut([&] { route->shut("終わり"); });
+    link->open({.frame = [&](portus::ServiceFrame&& f) { received.push_back(std::move(f)); },
+                .goaway =
+                    [&](std::uint16_t last, std::uint16_t reason) {
+                        ga_last = last;
+                        ga_reason = reason;
+                    },
+                .drained = {},
+                .closed = [&](const std::string& reason) { closed = reason; }});
+    // 1152B 予算を超える 4000B 論理応答を送信し、そのまま折り返して再構築を確認
+    const std::string big(4000, 'z');
+    CHECK(link->send(Kind::response, 42, big, false));
+    const std::string wire = route->sent();
+    CHECK(wire.size() > big.size() + 30); // 複数チャンクに分かれている
+    route->to->on_bytes(wire);
+    CHECK_EQ(received.size(), std::size_t{1});
+    CHECK_EQ(received[0].kind, Kind::response);
+    CHECK_EQ(received[0].request_id, std::uint16_t{42});
+    CHECK(!received[0].end_stream);
+    CHECK_EQ(received[0].body, big);
+
+    // GOAWAY の往復
+    CHECK(link->send_goaway(123, 7));
+    route->to->on_bytes(route->sent());
+    CHECK_EQ(ga_last, std::uint16_t{123});
+    CHECK_EQ(ga_reason, std::uint16_t{7});
+    CHECK_EQ(closed, ""s);
 }
 
 TEST_CASE("workers run everything they took, also while stopping") {

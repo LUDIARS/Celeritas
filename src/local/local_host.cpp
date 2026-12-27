@@ -2,6 +2,7 @@
 #include "local_host.hpp"
 
 #include "offer.hpp"
+#include "pipe_route.hpp"
 #include "ring_route.hpp"
 
 #include <portus/crypto.hpp>
@@ -13,6 +14,9 @@ namespace celeritas::detail {
 
 namespace {
 
+constexpr std::string_view kHelloPrefix = "HELO";
+constexpr std::string_view kIpcMode = "IPC0";
+constexpr std::string_view kIpcOkay = "OKAY";
 constexpr std::string_view kTaken = "TAKE";
 
 } // namespace
@@ -54,6 +58,8 @@ public:
     }
 
 private:
+    enum class Phase : std::uint8_t { Tls, WaitHello, WaitChoice, WaitAck };
+
     void on_bytes(std::string_view bytes) {
         if (!done_) return;
         const auto state = handshake_.advance(bytes);
@@ -61,12 +67,18 @@ private:
         if (state == Handshake::State::Failed) return fail("相手を確かめられない");
         if (!sent) return fail("相手が読まない");
         if (state != Handshake::State::Done) return;
-        if (creator_ && !region_) return offer();
+        if (phase_ == Phase::Tls) {
+            if (!creator_) {
+                std::string hello(kHelloPrefix);
+                hello.push_back(host_.shared_memory_ ? '\x01' : '\x00');
+                phase_ = Phase::WaitChoice;
+                if (!handshake_.seal(hello) || !send_output()) return fail("相手が読まない");
+            } else {
+                phase_ = Phase::WaitHello;
+            }
+        }
         if (const auto message = handshake_.open()) {
-            if (creator_)
-                on_taken(*message);
-            else
-                on_offer(*message);
+            on_message(*message);
         } else if (handshake_.advance({}) == Handshake::State::Failed) {
             // つながれた側に断られたときは、handshake の後に知らされる
             fail("相手に断られた");
@@ -77,7 +89,32 @@ private:
         return bytes.empty() || pipe_->write(bytes);
     }
 
-    void offer() {
+    void on_message(std::string_view message) {
+        if (creator_) {
+            if (phase_ == Phase::WaitHello) return on_hello(message);
+            if (phase_ == Phase::WaitAck) return on_ack(message);
+            return fail("相手の答えが読めない");
+        }
+        if (phase_ == Phase::WaitChoice) return on_choice(message);
+        fail("相手の答えが読めない");
+    }
+
+    void on_hello(std::string_view message) {
+        if (message.size() != kHelloPrefix.size() + 1 || !message.starts_with(kHelloPrefix))
+            return fail("モード交渉の知らせが読めない");
+        const auto flag = static_cast<std::uint8_t>(message[kHelloPrefix.size()]);
+        if (flag != 0U && flag != 1U) return fail("モード交渉の値が不正");
+        use_shm_ = host_.shared_memory_ && flag == 1U;
+        phase_ = Phase::WaitAck;
+        if (!use_shm_) {
+            // 共有メモリ OFF または片端不一致: 共有領域を一切確保せず認証済み IPC で成立させる
+            if (!handshake_.seal(kIpcMode) || !send_output()) fail("相手が読まない");
+            return;
+        }
+        offer_shm();
+    }
+
+    void offer_shm() {
         region_ = SharedRegion::create(RegionLayout::size(host_.ring_bytes_));
         if (!region_) return fail("共有メモリを作れない");
         const auto token = pipe_->hand_over(*region_);
@@ -90,20 +127,48 @@ private:
                           .nonce = nonce});
         if (!handshake_.seal(message) || !send_output()) fail("共有メモリを渡せない");
     }
-    void on_offer(std::string_view message) {
+
+    void on_choice(std::string_view message) {
+        if (message == kIpcMode) {
+            if (!handshake_.seal(kIpcOkay) || !send_output()) return fail("相手が読まない");
+            finish_ipc({});
+            return;
+        }
+        // クライアント側で共有メモリを許可していないのに共有メモリ提案が来たら即拒否
+        if (!host_.shared_memory_) return fail("共有メモリは許可していない");
         const auto offer = decode_offer(message);
         if (!offer) return fail("共有メモリの知らせが読めない");
         region_ = pipe_->take_over(offer->token, RegionLayout::size(offer->ring_bytes));
         if (!region_ || !region_matches(*region_, offer->nonce))
             return fail("共有メモリを開けない");
         if (!handshake_.seal(kTaken) || !send_output()) return fail("相手が読まない");
-        finish(offer->ring_bytes);
+        finish_shm(offer->ring_bytes);
     }
-    void on_taken(std::string_view message) {
-        if (message != kTaken) return fail("相手の答えが読めない");
-        finish(host_.ring_bytes_);
+
+    void on_ack(std::string_view message) {
+        if (use_shm_) {
+            if (message != kTaken) return fail("相手の答えが読めない");
+            return finish_shm(host_.ring_bytes_);
+        }
+        if (message != kIpcOkay) return fail("相手の答えが読めない");
+        finish_ipc(handshake_.take_leftover());
     }
-    void finish(std::size_t ring_bytes) {
+
+    void finish_ipc(std::string leftover) {
+        const auto self = shared_from_this();
+        const auto done = std::exchange(done_, nullptr);
+        host_.drop(self);
+        const auto& peer = handshake_.peer();
+        auto route = std::make_shared<PipeRoute>(host_.reactor_, pipe_, host_.limits_.max_buffered,
+                                                 std::move(leftover));
+        done(std::make_shared<Link>(
+                 std::move(route),
+                 PeerIdentity{.service = peer.name, .key = {.sha256 = peer.key_sha256}},
+                 host_.limits_),
+             {});
+    }
+
+    void finish_shm(std::size_t ring_bytes) {
         const auto self = shared_from_this();
         const auto done = std::exchange(done_, nullptr);
         host_.drop(self);
@@ -121,16 +186,19 @@ private:
     const std::shared_ptr<Pipe> pipe_;
     const bool creator_;
     Handshake handshake_;
+    Phase phase_ = Phase::Tls;
+    bool use_shm_ = false;
     std::optional<SharedRegion> region_;
     Done done_;
 };
 
 LocalHost::LocalHost(Reactor& reactor, TlsContexts tls, const ConnectionLimits& limits,
-                     std::size_t ring_bytes, std::size_t max_handshakes,
+                     bool shared_memory, std::size_t ring_bytes, std::size_t max_handshakes,
                      std::function<void(const std::string&)> log)
     : reactor_(reactor),
       tls_(std::move(tls)),
       limits_(limits),
+      shared_memory_(shared_memory),
       ring_bytes_(ring_bytes),
       max_handshakes_(max_handshakes),
       log_(std::move(log)) {}

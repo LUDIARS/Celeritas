@@ -84,4 +84,13 @@ std::optional<std::string> Handshake::open() {
     return std::nullopt;
 }
 
+std::string Handshake::take_leftover() {
+    BIO* in = SSL_get_rbio(ssl_.get());
+    std::string bytes(BIO_ctrl_pending(in), '\0');
+    std::size_t size = 0;
+    if (!bytes.empty() && BIO_read_ex(in, bytes.data(), bytes.size(), &size) != 1) size = 0;
+    bytes.resize(size);
+    return bytes;
+}
+
 } // namespace celeritas::detail

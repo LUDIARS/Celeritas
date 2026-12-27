@@ -2,13 +2,12 @@
 // 1 つの相手への、要求を出す側 (内部)。その相手との接続が何本あっても、待っている要求の表は 1
 // つにまとめる。
 //
-//   -
-//   相手からつながった接続も、こちらからつないだ接続も、同じように使う。いちばん新しい接続から出す
+//   - 相手からつながった接続も、こちらからつないだ接続も、同じように使う。いちばん新しい接続から出す
 //   - 接続が無ければ、つなぐのを頼んで、要求を並べて待つ
-//   - requestId は、接続ごとに自分の側だけの番号。1
-//   本の接続で使い回さない。相手の側の番号とは、フレームの種類で区別できる
+//   - requestId は 1..65535 の 16bit。接続ごとに 8 KiB ビットマップで管理し、
+//     END_STREAM=1 到達または切断まで再利用しない。ウォーターマーク到達・GOAWAY 時は新接続へ移行する
 //
-// Thread-safety: attach・on_frame・detach は、その接続の I/O の糸から、ほかはどの糸からでも呼べる。
+// Thread-safety: attach・on_frame・on_goaway・detach は、その接続の I/O の糸から、ほかはどの糸からでも呼べる。
 // mutex_ を持ったまま、Events を呼ばない
 #pragma once
 
@@ -18,6 +17,7 @@
 #include <celeritas/outgoing.hpp>
 #include <portus/service_frame.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -56,6 +56,8 @@ public:
     void attach(const std::shared_ptr<Link>& link);
     /** response・error・push だけを渡す。 */
     void on_frame(const Link& link, const portus::ServiceFrame& frame);
+    /** 相手から GOAWAY を受け取った。新規要求はこの接続に出さず、既存要求だけ排出する。 */
+    void on_goaway(const Link& link, std::uint16_t last_accepted_id, std::uint16_t reason_code);
     void detach(const Link& link, const std::string& reason);
     void dial_failed(const std::string& reason);
     /** 待っている要求をすべて lost にする。この後の submit は not_sent になる。 */
@@ -70,16 +72,21 @@ private:
         std::shared_ptr<const Events> events;
         Deadlines::Key deadline{};
         Lane* lane = nullptr; // waiting と pending の間
-        std::uint32_t id = 0;
+        std::uint16_t id = 0;
         Stage stage = Stage::Queued;
     };
     using CallPtr = std::shared_ptr<Call>;
-    /** 接続 1 本の、自分の側の番号。 */
+    /** 接続 1 本の、自分の側の 16bit requestId 管理 (8 KiB 使用中ビットマップ)。 */
     struct Lane {
+        Lane() { in_use[0] = 1U; } // ID 0 は予約済みで使用不可
         std::shared_ptr<Link> link;
-        std::uint32_t last_id = 0;
-        std::unordered_map<std::uint32_t, CallPtr> sent; // waiting と pending
-        std::unordered_set<std::uint32_t> abandoned; // 待つのをやめた後、応答がまだ来ていない番号
+        std::array<std::uint64_t, 1024> in_use{};
+        std::size_t in_use_count = 0;
+        std::uint16_t last_id = 0;
+        bool draining = false;
+        std::unordered_map<std::uint16_t, CallPtr> sent;      // waiting と pending
+        std::unordered_set<std::uint16_t> abandoned_waiting;  // タイムアウト/forget 後、応答待ち
+        std::unordered_set<std::uint16_t> abandoned_pending;  // forget 後、終端 push 待ち
     };
     struct Loss {
         std::shared_ptr<const Events> events;
@@ -89,14 +96,20 @@ private:
     using Losses = std::vector<Loss>;
 
     static void tell(const Losses& losses) noexcept;
-    void retire(const CallPtr& call);
-    void lose(const CallPtr& call, Lost lost, std::string reason, Losses& losses);
+    [[nodiscard]] static std::optional<std::uint16_t> allocate_id(Lane& lane) noexcept;
+    static void release_id(Lane& lane, std::uint16_t id) noexcept;
+    void retire(const CallPtr& call, bool release_wire_id);
+    void lose(const CallPtr& call, Lost lost, std::string reason, Losses& losses,
+              bool release_wire_id);
     [[nodiscard]] Lane* usable_lane();
     [[nodiscard]] Lane* find_lane(const Link& link);
-    void transmit(const CallPtr& call, Lane& lane);
-    void abandon(Lane& lane, std::uint32_t id);
+    /** 送信し、ソフトウォーターマーク到達で新接続の dial が必要なら true。 */
+    bool transmit(const CallPtr& call, Lane& lane);
+    void abandon_waiting(Lane& lane, std::uint16_t id);
+    void abandon_pending(Lane& lane, std::uint16_t id);
     void expire(Ticket ticket);
-    void on_body(const Link& link, const CallPtr& call, Stage expected, std::string_view body);
+    void on_body(const Link& link, const CallPtr& call, Stage expected, std::string_view body,
+                 bool end_stream);
     void on_error(const Link& link, const CallPtr& call, std::string_view body);
 
     Deadlines& deadlines_;

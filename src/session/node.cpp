@@ -12,8 +12,8 @@ namespace detail {
 
 namespace {
 
-/** 運ぶ物の版。双方向にしたので 3。 */
-constexpr std::string_view kAlpn = "ludiars-service/3";
+/** 運ぶ物の版。wire v4。 */
+constexpr std::string_view kAlpn = portus::kServiceAlpn;
 constexpr std::size_t kMaxNameBytes = 64;
 constexpr std::size_t kWorkerQueue = 4096;
 
@@ -103,9 +103,9 @@ SetupError NodeCore::start(std::string& detail) {
     tls_ = make_tls(detail);
     if (!tls_.server || !tls_.client) return SetupError::Identity;
     const auto log_to = [this](const std::string& message) { log(message); };
-    local_ =
-        std::make_unique<LocalHost>(reactor_, tls_, options_.connection, options_.tuning.ring_bytes,
-                                    options_.max_handshakes, log_to);
+    local_ = std::make_unique<LocalHost>(reactor_, tls_, options_.connection,
+                                         options_.tuning.shared_memory, options_.tuning.ring_bytes,
+                                         options_.max_handshakes, log_to);
     if (!reactor_.start()) return SetupError::Local;
     if (options_.local) {
         std::promise<bool> listening;
@@ -264,6 +264,12 @@ void NodeCore::open(const std::shared_ptr<Link>& link, bool accepted) {
                         if (frame.kind == portus::ServiceFrameKind::request)
                             return inbound->on_request(std::move(frame));
                         outbound->on_frame(*link, frame);
+                    },
+                .goaway =
+                    [link = link.get(), inbound = session->inbound,
+                     outbound](std::uint16_t last_id, std::uint16_t reason) {
+                        inbound->on_goaway(last_id, reason);
+                        outbound->on_goaway(*link, last_id, reason);
                     },
                 .drained = [inbound = session->inbound] { inbound->on_drained(); },
                 .closed = [this, session](const std::string& reason) { closed(session, reason); }});

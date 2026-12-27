@@ -24,7 +24,7 @@ namespace celeritas::detail {
 namespace {
 
 constexpr int kBacklog = 128;
-constexpr std::size_t kReadBuffer = 4096; // 確かめの間のほかは、起こす 1 バイトだけが来る
+constexpr std::size_t kReadBuffer = 32768; // 既定 IPC では最大 32 KiB 物理フレームを 1 回で読む
 constexpr int kEventsAtOnce = 64;
 constexpr std::uint64_t kWakeId = 0;
 constexpr std::uint64_t kListenerId = 1;
@@ -81,7 +81,7 @@ public:
         events_ = std::make_shared<PipeEvents>(std::move(events));
         if (!first) return;
         epoll_event event{};
-        event.events = EPOLLIN | EPOLLRDHUP;
+        event.events = EPOLLIN | EPOLLRDHUP | (watching_write_ ? EPOLLOUT : 0U);
         event.data.u64 = id_;
         if (::epoll_ctl(epoll_, EPOLL_CTL_ADD, fd_, &event) != 0) fail();
     }
@@ -95,6 +95,27 @@ public:
         return ::send(fd_, bytes.data(), bytes.size(), MSG_NOSIGNAL | MSG_DONTWAIT) ==
                static_cast<ssize_t>(bytes.size());
     }
+    PipeWriteResult write_some(std::string_view bytes) override {
+        if (bytes.empty()) return {};
+        if (shut_) return {.written = 0, .would_block = false, .failed = true};
+        const ssize_t sent = ::send(fd_, bytes.data(), bytes.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (sent > 0) {
+            const auto count = static_cast<std::size_t>(sent);
+            return {.written = count, .would_block = count < bytes.size(), .failed = false};
+        }
+        if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+            return {.written = 0, .would_block = true, .failed = false};
+        return {.written = 0, .would_block = false, .failed = true};
+    }
+    void watch_writable(bool enabled) override {
+        if (shut_ || watching_write_ == enabled) return;
+        watching_write_ = enabled;
+        if (!events_) return;
+        epoll_event event{};
+        event.events = EPOLLIN | EPOLLRDHUP | (enabled ? EPOLLOUT : 0U);
+        event.data.u64 = id_;
+        [[maybe_unused]] const int rc = ::epoll_ctl(epoll_, EPOLL_CTL_MOD, fd_, &event);
+    }
     void ring_bell() noexcept override {
         const char bell = '!';
         // 送れないのは、前の知らせが溜まっているときか、相手がもう居ないとき
@@ -102,6 +123,7 @@ public:
     }
     void close() override {
         events_ = nullptr;
+        watching_write_ = false;
         if (std::exchange(shut_, true)) return;
         ::epoll_ctl(epoll_, EPOLL_CTL_DEL, fd_, nullptr);
         ::shutdown(fd_, SHUT_RDWR);
@@ -118,7 +140,11 @@ public:
         return SharedRegion::adopt(fd, size);
     }
 
-    void on_ready() {
+    void on_ready(std::uint32_t ev) {
+        if ((ev & EPOLLOUT) != 0U) {
+            if (const auto events = events_; events && events->writable) events->writable();
+        }
+        if ((ev & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) == 0U) return;
         std::array<char, kReadBuffer> buffer{};
         for (;;) {
             const auto events = events_;
@@ -192,6 +218,7 @@ private:
     std::shared_ptr<PipeEvents> events_;
     std::vector<int> received_;
     int outgoing_fd_ = -1;
+    bool watching_write_ = false;
     bool shut_ = false;
 };
 
@@ -265,7 +292,7 @@ public:
                 accept_all();
             } else if (const auto found = pipes_.find(id); found != pipes_.end()) {
                 if (const auto pipe = found->second.lock())
-                    pipe->on_ready();
+                    pipe->on_ready(event.events);
                 else
                     pipes_.erase(found);
             }

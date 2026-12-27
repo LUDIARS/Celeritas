@@ -52,8 +52,8 @@ public:
     void stop(const std::function<void()>& last);
 
 private:
-    /** WebSocket のメッセージ 1 つの上限。length の field の分だけ、length の上限より大きい。 */
-    [[nodiscard]] std::size_t max_message() const { return limits_.max_frame_length + 4; }
+    /** WebSocket のメッセージ 1 つの上限 (wire v4 物理フレーム上限 32,767 B)。 */
+    [[nodiscard]] std::size_t max_message() const { return portus::kServiceFrameMaxWireBytes; }
     using RoutePtr = std::shared_ptr<class WebSocketRoute>;
 
     void on_acceptable();

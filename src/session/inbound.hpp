@@ -47,9 +47,9 @@ public:
     enum class Stage : std::uint8_t { Unanswered, Pending, Closed };
     /** 一つの要求。atomic の 2 つのほかは mutex_ が守る。 */
     struct Exchange {
-        Exchange(std::uint32_t request_id, const ContractErrors& contract_errors)
+        Exchange(std::uint16_t request_id, const ContractErrors& contract_errors)
             : id(request_id), errors(contract_errors) {}
-        const std::uint32_t id;
+        const std::uint16_t id;
         const ContractErrors errors;
         std::atomic<bool> answered{false}; // Reply の答えを受け付けた
         std::atomic<bool> open{true};
@@ -62,6 +62,7 @@ public:
     using ExchangePtr = std::shared_ptr<Exchange>;
 
     void on_request(portus::ServiceFrame&& frame);
+    void on_goaway(std::uint16_t last_accepted_id, std::uint16_t reason_code);
     void on_drained() { pump(); }
     void on_closed();
 
@@ -93,10 +94,12 @@ private:
     const std::shared_ptr<const Services> services_;
     const std::shared_ptr<Link> link_;
     std::mutex mutex_; // 下の全部を守る
-    std::unordered_map<std::uint32_t, ExchangePtr> exchanges_;
+    std::unordered_map<std::uint16_t, ExchangePtr> exchanges_;
     std::deque<ExchangePtr> woken_;
     std::size_t unanswered_ = 0;
     std::size_t pending_ = 0;
+    std::uint16_t last_accepted_id_ = 0;
+    bool draining_ = false;
     bool pump_posted_ = false;
 };
 

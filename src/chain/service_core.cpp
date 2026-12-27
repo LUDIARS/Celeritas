@@ -1,6 +1,8 @@
 // Domain: chain
 #include "service_core.hpp"
 
+#include "../link/link.hpp"
+
 #include <portus/cbor.hpp>
 #include <portus/util.hpp>
 
@@ -41,7 +43,7 @@ portus::ChainHostOptions ServiceCore::host_options() {
     auto out = options_.host;
     // どちらの運び方でも一つに収まる大きさにする。CBOR で始めたチェーンを JSON
     // で読むことは無いが、上限は台帳に 1 つ
-    out.max_body_bytes = std::min(options_.max_frame_length - portus::kServiceFrameMinLength,
+    out.max_body_bytes = std::min(options_.max_frame_length - detail::kLogicalBodyMargin,
                                   portus::kChainJsonMaxEnvelopeBytes);
     out.subject_valid = {};
     if (subject_valid_)

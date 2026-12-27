@@ -43,7 +43,11 @@ int main() {
                                                           .subject_auth = {},
                                                           .params = params})
                               .value();
-        const auto frame = frame_head(portus::ServiceFrameKind::request, 1, body.size()) + body;
+        const auto frames =
+            portus::encode_service_message(portus::ServiceFrameKind::request, 1, body, true)
+                .value();
+        std::string wire;
+        for (const auto& part : frames) wire.append(part);
         const portus::CborLimits limits{.max_bytes = std::size_t{1024} * 1024};
         measure("copy", bytes, rounds, [&] { return std::string(params).size(); });
         measure("json-build", bytes, rounds, [&] {
@@ -63,11 +67,17 @@ int main() {
         });
         measure("request-decode", bytes, rounds,
                 [&] { return portus::decode_service_request(body)->params.size(); });
-        portus::ServiceFrameReader reader(std::size_t{1024} * 1024);
+        portus::ServiceFrameReader reader;
+        portus::ServiceFrameReassembler reassembler;
         measure("frame-read", bytes, rounds, [&] {
-            reader.append(frame);
-            return reader.next()->body.size();
+            reader.append(wire);
+            std::size_t got = 0;
+            while (auto phys = reader.next()) {
+                if (auto logical = reassembler.push(std::move(*phys))) got = logical->body.size();
+            }
+            return got;
         });
+        const std::string& frame = wire;
         std::vector<std::byte> memory(std::size_t{1024} * 1024);
         const auto control = std::make_unique<RingControl>();
         RingWriter writer(*control, memory);
