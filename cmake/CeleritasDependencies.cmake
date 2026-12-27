@@ -35,7 +35,7 @@ if(NOT TARGET portus::portus)
 	set(PORTUS_WITH_POSTGRES OFF CACHE STRING "" FORCE)
 	FetchContent_Declare(portus
 		GIT_REPOSITORY https://github.com/LUDIARS/Portus.git
-		GIT_TAG 359ea6db337346f6ab195246b9d9adb673c1690b
+		GIT_TAG 86681923f5b4694c4b9d60abcada5b23bff73553
 		SOURCE_SUBDIR cpp)
 	FetchContent_MakeAvailable(portus)
 endif()

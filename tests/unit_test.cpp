@@ -261,7 +261,6 @@ TEST_CASE("a peer that stops answering pings is cut, and one that answers is kep
 TEST_CASE("link chunks large logical bodies and handles GOAWAY") {
     using Kind = portus::ServiceFrameKind;
     const auto route = std::make_shared<PaperRoute>();
-    const OnExit shut([&] { route->shut("終わり"); });
     std::vector<portus::ServiceFrame> received;
     std::uint16_t ga_last = 0;
     std::uint16_t ga_reason = 0;
@@ -271,6 +270,7 @@ TEST_CASE("link chunks large logical bodies and handles GOAWAY") {
         ConnectionLimits{.local_frame_budget = portus::kServiceBudgetIpv6Min,
                          .ping_interval = 1h,
                          .pong_timeout = 1h});
+    const OnExit shut([&] { route->shut("終わり"); });
     link->open({.frame = [&](portus::ServiceFrame&& f) { received.push_back(std::move(f)); },
                 .goaway =
                     [&](std::uint16_t last, std::uint16_t reason) {
