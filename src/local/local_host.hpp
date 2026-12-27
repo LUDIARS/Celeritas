@@ -2,9 +2,9 @@
 // 同じ PC の相手を待ち受け、つなぎに行き、確かめ終えた Link を渡す (内部)。
 //
 //   管をつなぐ (OS が同じ利用者かを確かめる)
-//   → 管の上で TLS の相互認証 (相手のサービスを確かめる)
-//   → つながれた側が共有メモリを作り、その在りかを TLS の中で渡す
-//   → つないだ側が開けたと答えたら、以後の中身は共有メモリを通る
+//   → 管の上で TLS 1.3 の相互認証 (ALPN ludiars-service/4、相手のサービスを確かめる)
+//   → TLS の中でモードを交渉する (既定は IPC、両端が明示 opt-in した場合のみ共有メモリ)
+//   → IPC なら共有メモリを確保せず PipeRoute、共有メモリなら CRC-32C スロット付き RingRoute を渡す
 //
 // Thread-safety: I/O の糸だけが呼ぶ (コンストラクタを除く)
 #pragma once
@@ -41,7 +41,7 @@ public:
     using Dialed = std::function<void(std::shared_ptr<Link> link, const Failure& failure)>;
 
     LocalHost(Reactor& reactor, TlsContexts tls, const ConnectionLimits& limits,
-              std::size_t ring_bytes, std::size_t max_handshakes,
+              bool shared_memory, std::size_t ring_bytes, std::size_t max_handshakes,
               std::function<void(const std::string&)> log);
     ~LocalHost();
     LocalHost(const LocalHost&) = delete;
@@ -59,6 +59,7 @@ private:
     Reactor& reactor_;
     const TlsContexts tls_;
     const ConnectionLimits limits_;
+    const bool shared_memory_;
     const std::size_t ring_bytes_;
     const std::size_t max_handshakes_;
     const std::function<void(const std::string&)> log_;

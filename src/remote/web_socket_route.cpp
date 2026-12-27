@@ -20,12 +20,10 @@ constexpr std::size_t kMaxHeadBytes = std::size_t{8} * 1024;
 constexpr int kNormalClose = 1000;
 constexpr int kHangUpMs = 1000;
 
-/** メッセージが、フレームちょうど 1 つか。 */
+/** メッセージが、wire v4 物理フレームちょうど 1 つか。 */
 bool holds_one_frame(std::string_view message) {
-    if (message.size() < portus::kServiceFrameHeaderBytes) return false;
-    lorica::byte_reader in(std::as_bytes(std::span(message)));
-    const auto length = in.read_big_endian<std::uint32_t>();
-    return length && *length == message.size() - 4;
+    const auto peek = portus::peek_service_frame_wire_size(message);
+    return peek.status == portus::ServiceFramePeekStatus::ok && peek.wire_bytes == message.size();
 }
 
 } // namespace

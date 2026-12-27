@@ -9,6 +9,7 @@
 #include "../link/route.hpp"
 
 #include <portus/event_loop.hpp>
+#include <portus/service_frame.hpp>
 #include <portus/tcp_conn.hpp>
 #include <portus/ws.hpp>
 
@@ -21,7 +22,7 @@
 
 namespace celeritas::detail {
 
-inline constexpr std::string_view kSubprotocol = "ludiars-service.3";
+inline constexpr std::string_view kSubprotocol = portus::kServiceSubprotocol;
 
 class WebSocketRoute final : public ByteRoute, public std::enable_shared_from_this<WebSocketRoute> {
 public:

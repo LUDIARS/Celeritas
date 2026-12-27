@@ -125,3 +125,44 @@ ROUTE_CASE("a pending answer is followed by pushes until the last one", route) {
     CHECK_EQ(line_of(pair.peer().call(outgoing(kEcho), kUntilItComes)), "{}"s);
     CHECK(notes.quiet());
 }
+
+TEST_CASE("shared memory opt-in works when both sides enable it and falls back to IPC on mismatch") {
+    // 1. 両端 opt-in ON: 共有メモリ (CRC-32C スロット付き) で 100 KiB 以上のチャンク往復が通る
+    {
+        Pair pair;
+        pair.provider.options.tuning.shared_memory = true;
+        pair.caller.options.tuning.shared_memory = true;
+        pair.open(Route::Local);
+        const auto peer = pair.peer();
+        const std::string big(120000, 's');
+        const auto ans = peer.call(outgoing(kEcho, Json::object({{"blob", big}})), kUntilItComes);
+        CHECK(ans.body && ans.body->at("blob").as_string() == big);
+        CHECK(peer.route() == Route::Local);
+    }
+    // 2. 片端のみ ON (caller ON / provider OFF、および caller OFF / provider ON):
+    //    共有メモリへ落とさず安全な IPC で成立する
+    for (const bool caller_shm : {true, false}) {
+        Pair pair;
+        pair.caller.options.tuning.shared_memory = caller_shm;
+        pair.provider.options.tuning.shared_memory = !caller_shm;
+        pair.open(Route::Local);
+        const auto peer = pair.peer();
+        const std::string big(70000, 'm');
+        const auto ans = peer.call(outgoing(kEcho, Json::object({{"blob", big}})), kUntilItComes);
+        CHECK(ans.body && ans.body->at("blob").as_string() == big);
+        CHECK(peer.route() == Route::Local);
+    }
+}
+
+TEST_CASE("remote wss chunks large payloads cleanly at IPv6-min-MTU budget (1152B)") {
+    Pair pair;
+    pair.caller.options.connection.remote_frame_budget = portus::kServiceBudgetIpv6Min;
+    pair.provider.options.connection.remote_frame_budget = portus::kServiceBudgetIpv6Min;
+    pair.open(Route::Remote);
+    const auto peer = pair.peer();
+    const std::string big(80000, 'w');
+    const auto ans = peer.call(outgoing(kEcho, Json::object({{"blob", big}})), kUntilItComes);
+    CHECK(ans.body && ans.body->at("blob").as_string() == big);
+    CHECK(peer.route() == Route::Remote);
+}
+

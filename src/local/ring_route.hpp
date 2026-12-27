@@ -1,7 +1,8 @@
 // Domain: local-route
-// 同じ PC の経路 1 本 (内部)。両方向の輪と、眠った相手を起こす管を持つ。
-//   write は、呼んだ糸がそのまま輪へ書く。糸の受け渡しが無いので、相手が起きていれば OS
-//   を一度も呼ばずに届く。 輪に入りきらない分は手元に溜め、相手が空けたら I/O の糸が続きを書く。
+// 同じ PC の共有メモリ経路 1 本 (内部、両端 opt-in 時のみ使用)。
+// 両方向の輪と、眠った相手を起こす管を持つ。
+//   各物理フレームをスロット外枠 (slot_len:u16BE | frame | crc32c:u32BE) で包み、
+//   受信側は共有メモリから自プロセス領域へ写し取って CRC-32C を検証してから Link へ渡す。
 //
 // Thread-safety: ByteRoute と同じ
 #pragma once
@@ -79,6 +80,8 @@ private:
     std::atomic<bool> shut_{false};
 
     RingReader reader_; // I/O の糸だけが触る
+    std::string rx_buf_;
+    std::size_t rx_pos_ = 0;
     std::shared_ptr<RouteSink> sink_;
 };
 

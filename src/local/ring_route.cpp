@@ -4,8 +4,10 @@
 #include "../link/pause.hpp"
 
 #include <lorica/contracts.hpp>
+#include <portus/service_frame.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <memory>
 #include <span>
@@ -18,7 +20,9 @@ namespace {
 constexpr std::size_t kFairShare =
     std::size_t{256} * 1024;                // 1 本の接続が続けて読む量。ほかの接続を待たせない
 constexpr std::size_t kControlOffset = 256; // 見出しの後の、位置を置く所
-constexpr std::string_view kMagic = "CELERITAS-RING-1";
+constexpr std::string_view kMagic = "CELERITAS-RING-2"; // wire v4: CRC-32C スロット外枠付き
+constexpr std::size_t kSlotHeaderBytes = 2;             // slot_len:u16BE
+constexpr std::size_t kSlotCrcBytes = 4;                // crc32c:u32BE
 static_assert(kControlOffset % kCacheLine == 0);
 static_assert(kMagic.size() + RegionLayout::kNonceBytes <= kControlOffset);
 static_assert(kControlOffset + 2 * sizeof(RingControl) <= RegionLayout::kHeaderBytes);
@@ -40,6 +44,19 @@ std::string_view text_at(const SharedRegion& region, std::size_t offset, std::si
     const auto place = region.bytes().subspan(offset, size);
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): 読み替え (§C2.5)
     return {reinterpret_cast<const char*>(place.data()), place.size()};
+}
+
+std::uint16_t read_u16_be(std::string_view in) noexcept {
+    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(static_cast<std::uint8_t>(in[0]))
+                                       << 8) |
+                                      static_cast<std::uint8_t>(in[1]));
+}
+
+std::uint32_t read_u32_be(std::string_view in) noexcept {
+    return (static_cast<std::uint32_t>(static_cast<std::uint8_t>(in[0])) << 24) |
+           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(in[1])) << 16) |
+           (static_cast<std::uint32_t>(static_cast<std::uint8_t>(in[2])) << 8) |
+           static_cast<std::uint32_t>(static_cast<std::uint8_t>(in[3]));
 }
 
 } // namespace
@@ -78,20 +95,45 @@ void RingRoute::start(std::shared_ptr<RouteSink> sink) {
 }
 
 bool RingRoute::write(std::string_view head, std::string_view body) {
+    const std::size_t payload_size = head.size() + body.size();
+    if (payload_size < 5 || payload_size > portus::kServiceFrameMaxWireBytes) return false;
+    const std::array<char, kSlotHeaderBytes> slot_head{
+        static_cast<char>((payload_size >> 8) & 0xFFU), static_cast<char>(payload_size & 0xFFU)};
+    const std::string_view slot_head_view(slot_head.data(), slot_head.size());
+    std::uint32_t crc = portus::crc32c_update(0xFFFFFFFFU, slot_head_view);
+    crc = portus::crc32c_update(crc, head);
+    crc = portus::crc32c_update(crc, body);
+    crc ^= 0xFFFFFFFFU;
+    const std::array<char, kSlotCrcBytes> slot_crc{
+        static_cast<char>((crc >> 24) & 0xFFU), static_cast<char>((crc >> 16) & 0xFFU),
+        static_cast<char>((crc >> 8) & 0xFFU), static_cast<char>(crc & 0xFFU)};
+    const std::string_view slot_crc_view(slot_crc.data(), slot_crc.size());
+
     bool bell = false;
     bool too_much = false;
     bool cleared = false;
     {
         const auto lock = brief_lock(out_mutex_);
         if (shut_.load()) return false;
-        std::size_t done = 0;
+        const std::array<std::string_view, 4> parts{slot_head_view, head, body, slot_crc_view};
         if (pending_.empty()) {
-            done = writer_.put(head);
-            if (done == head.size()) done += writer_.put(body);
+            bool blocked = false;
+            for (const auto part : parts) {
+                if (part.empty()) continue;
+                if (!blocked) {
+                    const std::size_t done = writer_.put(part);
+                    if (done < part.size()) {
+                        pending_.append(part.substr(done));
+                        blocked = true;
+                    }
+                } else {
+                    pending_.append(part);
+                }
+            }
+        } else {
+            for (const auto part : parts) pending_.append(part);
         }
-        if (done < head.size() + body.size()) {
-            if (done < head.size()) pending_.append(head.substr(done));
-            pending_.append(body.substr(done > head.size() ? done - head.size() : 0));
+        if (!pending_.empty()) {
             push_pending();
             too_much = pending_.size() - pending_at_ > max_buffered_ || writer_.broken();
         }
@@ -153,11 +195,40 @@ bool RingRoute::take_in() {
     while (sink_ && total < kFairShare) {
         const auto part = reader_.peek();
         if (part.empty()) break;
-        const auto sink = sink_;
-        sink->on_bytes(part);
+        // 共有メモリの中身は自プロセスの rx_buf_ へ写し取ってから CRC-32C 検証と解釈を行う
+        rx_buf_.append(part);
         reader_.advance(part.size());
         if (reader_.writer_needs_bell()) pipe_->ring_bell();
         total += part.size();
+
+        while (sink_ && rx_buf_.size() - rx_pos_ >= kSlotHeaderBytes) {
+            const std::string_view avail = std::string_view(rx_buf_).substr(rx_pos_);
+            const std::size_t slot_len = read_u16_be(avail);
+            if (slot_len < 5 || slot_len > portus::kServiceFrameMaxWireBytes) {
+                shut("共有メモリの破損");
+                return true;
+            }
+            const std::size_t slot_total = kSlotHeaderBytes + slot_len + kSlotCrcBytes;
+            if (avail.size() < slot_total) break;
+            const std::uint32_t expected_crc =
+                portus::crc32c(avail.substr(0, kSlotHeaderBytes + slot_len));
+            const std::uint32_t wire_crc =
+                read_u32_be(avail.substr(kSlotHeaderBytes + slot_len, kSlotCrcBytes));
+            if (expected_crc != wire_crc) {
+                shut("共有メモリの破損");
+                return true;
+            }
+            const std::string_view frame_bytes = avail.substr(kSlotHeaderBytes, slot_len);
+            rx_pos_ += slot_total;
+            const auto sink = sink_;
+            sink->on_bytes(frame_bytes);
+        }
+        if (rx_pos_ == rx_buf_.size()) {
+            rx_buf_.clear();
+            rx_pos_ = 0;
+        } else if (rx_pos_ > rx_buf_.size() / 2) {
+            rx_buf_.erase(0, std::exchange(rx_pos_, 0));
+        }
     }
     if (reader_.broken()) shut("輪の位置の違反");
     return total > 0;
