@@ -128,6 +128,9 @@ public:
         ::epoll_ctl(epoll_, EPOLL_CTL_DEL, fd_, nullptr);
         ::shutdown(fd_, SHUT_RDWR);
     }
+    [[nodiscard]] bool unsent() const override { return false; }
+    // 渡した分は相手の受け口に入っているので、閉じても残る
+    void leave() override { close(); }
     std::optional<std::uint64_t> hand_over(const SharedRegion& region) override {
         outgoing_fd_ = ::fcntl(static_cast<int>(region.handle()), F_DUPFD_CLOEXEC, 0);
         if (outgoing_fd_ < 0) return std::nullopt;

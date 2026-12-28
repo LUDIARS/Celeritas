@@ -92,7 +92,8 @@ public:
     bool pending(std::string body, PushSource source) const;
     /** source に続きができた。どの糸から何度呼んでもよい。 */
     void wake() const;
-    /** 続きを送るのをやめる (届け先がほかの要求へ移ったとき)。写しがすべて無くなったときも同じ。 */
+    /** 届け先がほかの要求へ移ったので、続きを送るのをやめる。始めた続きは送り切ってあり、まだ
+     * 始めていない続きは送らない。移った先への答えは、これが戻ってから出す。 */
     void release() const;
     /** まだ、この要求の相手へ何かを送れるか。false になったら戻らない。 */
     [[nodiscard]] bool open() const;

@@ -11,7 +11,7 @@
       "pathPattern": "(^|/)include/celeritas/(?:node|operation|outgoing)\\.hpp$"
     },
     {
-      "pathPattern": "(^|/)tests/(?:node|process)_test\\.cpp$"
+      "pathPattern": "(^|/)tests/(?:node|process|wire_rules)_test\\.cpp$"
     }
   ],
   "specRefs": [

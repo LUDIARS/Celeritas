@@ -116,6 +116,8 @@ Station::Station(const std::string& service, std::vector<std::string> known) {
     options.connect_timeout = kUntilItComes;
     options.connection.handshake_timeout = kUntilItComes;
     options.connection.pong_timeout = kUntilItComes;
+    // 答えない要求や、終わらないチェーンを残して閉じる試験が多い
+    options.stop_drain = 100ms;
     std::map<std::string, std::string> keys;
     for (const auto& name : known) keys.emplace(key_of(name), name);
     options.peer_check = [this, keys](const PeerKey& key) -> std::optional<std::string> {

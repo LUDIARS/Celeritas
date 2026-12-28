@@ -1,7 +1,7 @@
 // Domain: session
 // サービス 1 つにつき 1 つ置く、通信の入口。待ち受けと接続の両方を持つ。
 //
-//   - 同じ PC の相手とは共有メモリ、別の PC の相手とは TLS の上の WebSocket
+//   - 同じ PC の相手とは管 (両端が選べば共有メモリ)、別の PC の相手とは TLS の上の WebSocket
 //   でつなぐ。呼ぶ側は選ばない
 //   - 1 本の接続を両端が使う。つないだ側に関係なく、どちらからも要求と push を出せる
 //   -
@@ -73,8 +73,11 @@ struct NodeOptions {
     std::size_t max_pending = 1024;    // 1 接続の、続きを送っている要求。超えたら busy
     std::size_t max_calls = 4096;      // 1 つの相手への、終わっていない自分の要求
     std::chrono::milliseconds connect_timeout{5000}; // 別の PC の名前を引き、TCP をつなぎ終えるまで
-    std::size_t workers = 4;                         // 検証とハンドラの糸
-    std::function<void(const std::string&)> log{};   // 資格と params は渡さない
+    /** stop が、相手と goaway を返し合い、両方向の応答と push が終わるのを待つ上限。過ぎたら切る。0
+     * なら待たずに切る。1 分まで。 */
+    std::chrono::milliseconds stop_drain{1000};
+    std::size_t workers = 4;                       // 検証とハンドラの糸
+    std::function<void(const std::string&)> log{}; // 資格と params は渡さない
 };
 
 /** 相手 1 つへの口。写しは同じ相手を指す。Node より長く持ってよい (要求は not_sent になる)。 */
@@ -87,8 +90,12 @@ public:
     using Ticket = std::uint64_t;
 
     /** 要求を出す。wait は応答までの上限で、つなぐ時間を含む (pending の後の push
-     * は待ち続ける)。結果は Events だけで返す。 */
-    Ticket send(Outgoing request, std::chrono::milliseconds wait, Events events) const;
+     * は待ち続ける)。結果は Events だけで返す。
+     *
+     * replaces は、同じチェーンの前の要求。この要求が応答を受けたら、続きの届け先はこちらへ移る。
+     * 前の要求の Events は、その後は呼ばれない。 */
+    Ticket send(Outgoing request, std::chrono::milliseconds wait, Events events,
+                std::vector<Ticket> replaces = {}) const;
     /** その要求を待つのをやめる。Settled でなければ、Events は、呼ばれている最中のものを除いて、
      * もう呼ばれない。 */
     Forgotten forget(Ticket ticket) const;
@@ -127,7 +134,8 @@ public:
     [[nodiscard]] std::uint16_t remote_port() const;
     /** 張ってある接続の相手を PeerCheck で見直し、認めないものを切る。鍵の失効の後に呼ぶ。 */
     void recheck_peers();
-    /** 待ち受けをやめて接続を閉じ、動いているハンドラが戻るのを待つ。重ねて呼んでよい。 */
+    /** 待ち受けをやめ、受けた要求に答え終えて接続を畳み (stop_drain まで)、動いているハンドラが戻る
+     * のを待つ。重ねて呼んでよい。 */
     void stop();
 
 private:

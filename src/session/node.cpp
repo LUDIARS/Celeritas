@@ -37,7 +37,9 @@ SetupError check(const NodeOptions& options) {
     if (!valid(options.connection) || !valid(options.tuning) ||
         std::ranges::contains(counts, std::size_t{0}) ||
         options.connect_timeout <= std::chrono::milliseconds(0) ||
-        options.connect_timeout > std::chrono::hours(1)) {
+        options.connect_timeout > std::chrono::hours(1) ||
+        options.stop_drain < std::chrono::milliseconds(0) ||
+        options.stop_drain > std::chrono::minutes(1)) {
         return SetupError::Limits;
     }
     if (!options.operations.empty() && !options.verify) return SetupError::Verifier;
@@ -93,7 +95,6 @@ SetupError NodeCore::start(std::string& detail) {
     services_->verify = options_.verify;
     services_->max_unanswered = options_.max_unanswered;
     services_->max_pending = options_.max_pending;
-    services_->max_frame_length = options_.connection.max_frame_length;
     services_->workers =
         std::make_unique<Workers>(options_.workers, kWorkerQueue, options_.tuning.spin);
     services_->log = [weak = weak_from_this()](const std::string& message) {
@@ -137,7 +138,31 @@ RemoteHost& NodeCore::remote() {
     return *remote_;
 }
 
+/** 待ち受けをやめ、受けた要求に答え終えるまで、上限の間だけ待つ。 */
+void NodeCore::wind_down() {
+    std::set<SessionPtr> sessions;
+    std::map<std::string, std::shared_ptr<Peer::State>> peers;
+    RemoteHost* remote = nullptr;
+    {
+        const std::lock_guard lock(mutex_);
+        if (std::exchange(leaving_, true)) return;
+        sessions = sessions_;
+        peers = peers_;
+        remote = remote_.get();
+    }
+    // この後に載る接続は、Outbound が載せたときに畳み始める
+    for (const auto& [service, peer] : peers) peer->outbound->shut_down();
+    if (local_) reactor_.post([this] { local_->stop_listening(); });
+    if (remote != nullptr) remote->stop_listening();
+    for (const auto& session : sessions)
+        session->peer->outbound->wind_down(*session->link,
+                                           portus::ServiceGoawayReason::planned_stop);
+    std::unique_lock lock(mutex_);
+    none_left_.wait_for(lock, options_.stop_drain, [this] { return sessions_.empty(); });
+}
+
 void NodeCore::stop() {
+    if (options_.stop_drain > std::chrono::milliseconds(0)) wind_down();
     std::set<SessionPtr> sessions;
     std::map<std::string, std::shared_ptr<Peer::State>> peers;
     RemoteHost* remote = nullptr;
@@ -181,7 +206,7 @@ std::shared_ptr<Peer::State> NodeCore::known_peer(const std::string& service) {
                                                      if (const auto self = weak.lock())
                                                          self->dial(service);
                                                  });
-    if (stopping_) state->outbound->shut_down();
+    if (leaving_ || stopping_) state->outbound->shut_down();
     return state;
 }
 
@@ -265,12 +290,10 @@ void NodeCore::open(const std::shared_ptr<Link>& link, bool accepted) {
                             return inbound->on_request(std::move(frame));
                         outbound->on_frame(*link, frame);
                     },
-                .goaway =
-                    [link = link.get(), inbound = session->inbound,
-                     outbound](std::uint16_t last_id, std::uint16_t reason) {
-                        inbound->on_goaway(last_id, reason);
-                        outbound->on_goaway(*link, last_id, reason);
-                    },
+                // 相手からはこちらへつなげないことがあるので、つないだ側が張り直す
+                .goaway = [link = link.get(), outbound,
+                           accepted] { outbound->on_goaway(*link, !accepted); },
+                .quiet = [inbound = session->inbound] { inbound->on_quiet(); },
                 .drained = [inbound = session->inbound] { inbound->on_drained(); },
                 .closed = [this, session](const std::string& reason) { closed(session, reason); }});
     // 確かめてから表に載せるまでの間に失効した鍵は、recheck_peers には見えていない
@@ -286,6 +309,7 @@ void NodeCore::closed(const SessionPtr& session, const std::string& reason) {
     }
     session->inbound->on_closed();
     session->peer->outbound->detach(*session->link, reason);
+    none_left_.notify_all();
 }
 
 /** 認めなくなった相手なら切る。確かめられない相手も認めない。 */

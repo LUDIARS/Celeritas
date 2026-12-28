@@ -15,7 +15,7 @@ celeritas_add_test(node node_refusal_test.cpp node_lost_test.cpp node_life_test.
 celeritas_add_test(chain chain_refusal_test.cpp chain_lost_test.cpp chain_resume_test.cpp chain_cancel_test.cpp chain_end_test.cpp)
 celeritas_add_test(screen screen_end_test.cpp screen_socket_test.cpp)
 celeritas_add_test(process ../testkit/child_${celeritas_os}.cpp)
-celeritas_add_test(unit)
+celeritas_add_test(unit wire_rules_test.cpp local_route_test.cpp)
 celeritas_add_test(version)
 target_compile_definitions(celeritas_version_test PRIVATE
 	CELERITAS_TEST_MAJOR=${PROJECT_VERSION_MAJOR} CELERITAS_TEST_MINOR=${PROJECT_VERSION_MINOR} CELERITAS_TEST_PATCH=${PROJECT_VERSION_PATCH})

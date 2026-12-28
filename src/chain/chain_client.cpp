@@ -193,6 +193,7 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
         std::uint64_t turn = 0;
         Ask asked = Ask::None;
         std::int64_t due = 0;
+        std::vector<Peer::Ticket> replaces; // 今までに送った要求。答えが来たら、届け先が移る
         std::optional<Peer::Ticket> last;
         bool given_up = false;
         {
@@ -222,6 +223,7 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
                 main = asked == Ask::Begin ? begin_request(*chain) : read_request(*chain);
                 if (main) {
                     turn = ++chain->turn;
+                    for (const auto& item : chain->tickets) replaces.push_back(item.second);
                     chain->ask = Ask::None;
                     chain->asking = true;
                     if (asked == Ask::Read) chain->call.read_sent(at);
@@ -243,7 +245,7 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
                 due = std::min(due, chain->call.check_due().value_or(due));
             if (chain->cancel_ms) due = std::min(due, *chain->cancel_ms);
         }
-        if (main) send(id, chain, std::move(*main), asked, turn);
+        if (main) send(id, chain, std::move(*main), asked, turn, std::move(replaces));
         if (cancel) send_cancel(chain, std::move(*cancel));
         return due;
     }
@@ -296,7 +298,8 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
 
     //---- 送って、答えを受ける
 
-    void send(Id id, const WaitingPtr& chain, Outgoing request, Ask asked, std::uint64_t turn) {
+    void send(Id id, const WaitingPtr& chain, Outgoing request, Ask asked, std::uint64_t turn,
+              std::vector<Peer::Ticket> replaces) {
         const auto& timing = chain->request.timing;
         const auto wait =
             std::min(timing.wait_ms, chain->request.context.wait_ms.value_or(timing.wait_ms)) +
@@ -316,30 +319,31 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
                  },
              .lost = [core, chain, asked, turn](
                          Lost lost,
-                         const std::string&) { core->on_lost(chain, lost, asked, turn); }});
-        std::vector<Peer::Ticket> old;
-        {
-            const std::lock_guard lock(chain->mutex);
-            chain->tickets.emplace_back(turn, ticket);
-            old = take_replaced(*chain);
-        }
-        for (const auto replaced : old) peer.forget(replaced);
+                         const std::string&) { core->on_lost(chain, lost, asked, turn); },
+             .leaving = [core, chain] { core->on_leaving(*chain); }},
+            std::move(replaces));
+        const std::lock_guard lock(chain->mutex);
+        chain->tickets.emplace_back(turn, ticket);
+        drop_replaced(*chain);
     }
-    /** 届け先が後の要求へ移ったので、続きの来ない控え。 */
-    static std::vector<Peer::Ticket> take_replaced(Waiting& chain) {
-        std::vector<Peer::Ticket> out;
-        std::erase_if(chain.tickets, [&](const auto& item) {
-            if (item.first >= chain.answered_turn) return false;
-            out.push_back(item.second);
-            return true;
-        });
-        return out;
+    /** 届け先が後の要求へ移ったので、続きの来ない控えを捨てる。待つのは Peer がもうやめている。 */
+    static void drop_replaced(Waiting& chain) {
+        std::erase_if(chain.tickets,
+                      [&](const auto& item) { return item.first < chain.answered_turn; });
+    }
+    /** 続きを待っている接続が畳まれる。長く続きうるので、新しい接続で受け取り直す。 */
+    void on_leaving(Waiting& chain) {
+        {
+            const std::lock_guard lock(chain.mutex);
+            if (chain.ended || chain.asking || chain.ask != Ask::None) return;
+            plan(chain, Ask::Read, now());
+        }
+        ticker->poke();
     }
 
     /** turn は応答なら送った回、push なら空。 */
     Next on_envelope(Id id, const WaitingPtr& chain, const Json& body,
                      std::optional<std::uint64_t> turn) {
-        std::vector<Peer::Ticket> old;
         auto next = Next::Pending;
         {
             const std::lock_guard lock(chain->mutex);
@@ -359,7 +363,7 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
             if (turn) {
                 if (*turn == chain->turn) chain->asking = false;
                 chain->answered_turn = std::max(chain->answered_turn, *turn);
-                old = take_replaced(*chain);
+                drop_replaced(*chain);
             }
             if (applied == ChainCall::Applied::advanced) {
                 tell(*chain, [&] {
@@ -374,7 +378,6 @@ struct ChainClient::Core : std::enable_shared_from_this<ChainClient::Core> {
                 next = Next::Finished;
             }
         }
-        for (const auto ticket : old) peer.forget(ticket);
         ticker->poke();
         return next;
     }

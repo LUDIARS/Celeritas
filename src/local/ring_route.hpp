@@ -47,6 +47,7 @@ public:
     void start(std::shared_ptr<RouteSink> sink) override;
     bool write(std::string_view head, std::string_view body) override;
     void shut(const std::string& reason) override;
+    void leave(const std::string& reason) override;
     [[nodiscard]] std::size_t buffered() const override {
         return buffered_.load(std::memory_order_relaxed);
     }
@@ -76,6 +77,7 @@ private:
     RingWriter writer_;
     std::string pending_;
     std::size_t pending_at_ = 0;
+    std::string leaving_; // 空でなければ、輪に書き終えたら閉じる。その理由
     std::atomic<std::size_t> buffered_{0};
     std::atomic<bool> shut_{false};
 

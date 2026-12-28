@@ -16,9 +16,6 @@ using Kind = portus::ServiceFrameKind;
 namespace {
 /** これを超えて応答/終端が返らない接続は、新しくする。 */
 constexpr std::size_t kMaxAbandoned = 256;
-/** 16bit ID 空間 (65,535) の 75% で予防的 GOAWAY＋新接続切替を開始する。 */
-constexpr std::size_t kIdSoftWatermark = 49152;
-constexpr std::uint16_t kGoawayReasonIdRotate = 1;
 } // namespace
 
 void Outbound::tell(const Losses& losses) noexcept {
@@ -27,6 +24,17 @@ void Outbound::tell(const Losses& losses) noexcept {
             if (loss.events->lost) loss.events->lost(loss.lost, loss.reason);
         } catch (...) {
             // 呼び出し側の例外で、ほかの要求への知らせを止めない
+            continue;
+        }
+    }
+}
+
+void Outbound::tell(const Moves& moves) noexcept {
+    for (const auto& events : moves) {
+        try {
+            if (events->leaving) events->leaving();
+        } catch (...) {
+            // 移さなくても、続きは今の接続で届く
             continue;
         }
     }
@@ -57,10 +65,95 @@ void Outbound::release_id(Lane& lane, std::uint16_t id) noexcept {
         lane.in_use[word] &= ~bit;
         --lane.in_use_count;
     }
-    if (lane.draining && lane.in_use_count == 0U) lane.link->close("GOAWAY 排出完了");
 }
 
 //---- ここから、mutex_ の中で呼ぶ物
+
+/** 畳む接続で、自分の要求の応答と push をどれも受け終えたか。 */
+void Outbound::check_over(Lane& lane) {
+    if (lane.draining && lane.sent.empty() && lane.owed == 0U) lane.link->own_side_done();
+}
+
+/** この接続に、もう新しい要求を出さない。要求を出すのも mutex_ の中なので、goaway はどの要求よりも
+ * 後になる。 */
+void Outbound::start_draining(Lane& lane, portus::ServiceGoawayReason reason, Moves& moves) {
+    if (std::exchange(lane.draining, true)) return;
+    lane.link->say_goaway(reason);
+    for (const auto& [id, call] : lane.sent) {
+        if (call->stage == Stage::Pending) moves.push_back(call->events);
+    }
+    check_over(lane);
+}
+
+/** 待つのをやめた番号を、使えるようになるまで覚える。 */
+void Outbound::leave_id(Lane& lane, std::uint16_t id, const Left& left) {
+    lane.left.insert_or_assign(id, left);
+    if (++lane.owed > kMaxAbandoned) lane.link->close("返らない応答が多すぎる");
+    settle_left(lane, id);
+}
+
+void Outbound::drop_left(Lane& lane, std::uint16_t id) {
+    const auto found = lane.left.find(id);
+    if (found->second.owed) --lane.owed;
+    lane.left.erase(found);
+    release_id(lane, id);
+    check_over(lane);
+}
+
+/** 届け先が移り、両方の応答を受け切った番号を片付ける。 */
+void Outbound::settle_left(Lane& lane, std::uint16_t id) {
+    auto& left = lane.left.at(id);
+    if (!left.answered || !left.moved) return;
+    if (left.same_link) {
+        // 組み立て途中の push があれば、揃ったときに放す
+        if (!lane.link->receiving(id)) drop_left(lane, id);
+        return;
+    }
+    // 接続が違うと、始めてあった push が後から届きうる。番号は切れるまで使わないが、もう待たない
+    if (std::exchange(left.owed, false)) --lane.owed;
+    check_over(lane);
+}
+
+/** 待つのをやめた番号に届いたもの。中身は捨てる。 */
+void Outbound::on_left(Lane& lane, const portus::ServiceFrame& frame) {
+    const auto id = frame.request_id;
+    auto& left = lane.left.at(id);
+    const bool is_push = frame.kind == Kind::push;
+    if (is_push != left.answered) return lane.link->close("待っていない requestId の応答");
+    const bool rest_of_moved = is_push && left.moved && left.same_link;
+    if (frame.kind == Kind::error || frame.end_stream || rest_of_moved) return drop_left(lane, id);
+    left.answered = true;
+    settle_left(lane, id);
+}
+
+/** call の応答を受け切った。前の要求の届け先は、call へ移っている。 */
+void Outbound::take_over(const CallPtr& call, const Lane& lane) {
+    for (const auto ticket : call->replaces) {
+        if (const auto found = calls_.find(ticket); found != calls_.end()) {
+            const auto old = found->second;
+            const auto stage = old->stage;
+            auto* const old_lane = old->lane;
+            const auto id = old->id;
+            retire(old, false);
+            if (stage == Stage::Queued) continue;
+            leave_id(*old_lane, id,
+                     {.ticket = ticket,
+                      .answered = stage == Stage::Pending,
+                      .moved = true,
+                      .same_link = old_lane == &lane});
+            continue;
+        }
+        for (const auto& other : lanes_) {
+            const auto left = std::ranges::find_if(
+                other->left, [ticket](const auto& item) { return item.second.ticket == ticket; });
+            if (left == other->left.end()) continue;
+            left->second.moved = true;
+            left->second.same_link = other.get() == &lane;
+            settle_left(*other, left->first);
+            break;
+        }
+    }
+}
 
 /** 表から外す。この後は Events を呼ばない。 */
 void Outbound::retire(const CallPtr& call, bool release_wire_id) {
@@ -75,7 +168,10 @@ void Outbound::retire(const CallPtr& call, bool release_wire_id) {
     call->lane = nullptr;
     deadlines_.cancel(call->deadline);
     calls_.erase(call->ticket);
-    if (release_wire_id && lane != nullptr) release_id(*lane, id);
+    if (release_wire_id && lane != nullptr) {
+        release_id(*lane, id);
+        check_over(*lane);
+    }
 }
 
 void Outbound::lose(const CallPtr& call, Lost lost, std::string reason, Losses& losses,
@@ -98,10 +194,10 @@ Outbound::Lane* Outbound::find_lane(const Link& link) {
 }
 
 /** queued_ からは外してから呼ぶ。もう閉じている接続なら、すぐ来る detach が no_answer にする。 */
-bool Outbound::transmit(const CallPtr& call, Lane& lane) {
-    const auto id = allocate_id(lane);
+bool Outbound::transmit(const CallPtr& call, Lane& lane, Moves& moves) {
+    const auto id = lane.draining ? std::nullopt : allocate_id(lane);
     if (!id) {
-        lane.draining = true;
+        start_draining(lane, portus::ServiceGoawayReason::request_ids, moves);
         queued_.push_back(call);
         return !std::exchange(dialing_, true);
     }
@@ -110,30 +206,17 @@ bool Outbound::transmit(const CallPtr& call, Lane& lane) {
     call->lane = &lane;
     lane.sent.emplace(call->id, call);
     lane.link->send(Kind::request, call->id, std::exchange(call->request, {}), true);
-    if (!lane.draining && lane.in_use_count >= kIdSoftWatermark) {
-        lane.draining = true;
-        lane.link->send_goaway(lane.last_id, kGoawayReasonIdRotate);
+    if (lane.in_use_count >= portus::kServiceRequestIdSoftLimit) {
+        start_draining(lane, portus::ServiceGoawayReason::request_ids, moves);
         return !std::exchange(dialing_, true);
     }
     return false;
 }
 
-void Outbound::abandon_waiting(Lane& lane, std::uint16_t id) {
-    lane.abandoned_waiting.insert(id);
-    if (lane.abandoned_waiting.size() + lane.abandoned_pending.size() > kMaxAbandoned)
-        lane.link->close("返らない応答が多すぎる");
-}
-
-void Outbound::abandon_pending(Lane& lane, std::uint16_t id) {
-    lane.abandoned_pending.insert(id);
-    if (lane.abandoned_waiting.size() + lane.abandoned_pending.size() > kMaxAbandoned)
-        lane.link->close("返らない応答が多すぎる");
-}
-
 //---- ここまで
 
 Outbound::Ticket Outbound::submit(const Outgoing& request, std::chrono::milliseconds wait,
-                                  Events events) {
+                                  Events events, std::vector<Ticket> replaces) {
     auto body = portus::encode_service_request({.operation = request.operation,
                                                 .contract_version = request.contract_version,
                                                 .service_auth = request.service_auth,
@@ -141,7 +224,9 @@ Outbound::Ticket Outbound::submit(const Outgoing& request, std::chrono::millisec
                                                 .params = request.params});
     const auto call = std::make_shared<Call>();
     call->events = std::make_shared<const Events>(std::move(events));
+    call->replaces = std::move(replaces);
     Losses losses;
+    Moves moves;
     bool dial = false;
     {
         const auto lock = brief_lock(mutex_);
@@ -166,7 +251,7 @@ Outbound::Ticket Outbound::submit(const Outgoing& request, std::chrono::millisec
                                                     self->expire(ticket);
                                             });
             if (auto* lane = usable_lane()) {
-                dial = transmit(call, *lane);
+                dial = transmit(call, *lane, moves);
             } else {
                 queued_.push_back(call);
                 dial = !std::exchange(dialing_, true);
@@ -174,6 +259,7 @@ Outbound::Ticket Outbound::submit(const Outgoing& request, std::chrono::millisec
         }
     }
     tell(losses);
+    tell(moves);
     if (dial) dial_();
     return call->ticket;
 }
@@ -189,12 +275,8 @@ Forgotten Outbound::forget(Ticket ticket) {
     const auto id = call->id;
     // 待つのをやめても END_STREAM=1 到達まで wire ID は解放しない
     retire(call, false);
-    if (lane != nullptr) {
-        if (prev_stage == Stage::Waiting)
-            abandon_waiting(*lane, id);
-        else if (prev_stage == Stage::Pending)
-            abandon_pending(*lane, id);
-    }
+    if (lane != nullptr)
+        leave_id(*lane, id, {.ticket = ticket, .answered = prev_stage == Stage::Pending});
     return prev_stage == Stage::Queued ? Forgotten::NeverLeft : Forgotten::MayHaveLeft;
 }
 
@@ -212,7 +294,7 @@ void Outbound::expire(Ticket ticket) {
             const auto id = call->id;
             // タイムアウトだけで wire ID を解放しない (RFC 7766 §6.2.1)
             lose(call, Lost::NoAnswer, "応答が待ち上限までに無い", losses, false);
-            abandon_waiting(lane, id);
+            leave_id(lane, id, {.ticket = ticket});
         }
     }
     tell(losses);
@@ -226,26 +308,46 @@ std::optional<Route> Outbound::route() const {
 
 void Outbound::attach(const std::shared_ptr<Link>& link) {
     bool dial = false;
+    Moves moves;
     {
         const auto lock = brief_lock(mutex_);
         dialing_ = false;
-        if (stopped_) return link->close("停止した");
         auto& lane = *lanes_.emplace_back(std::make_unique<Lane>());
         lane.link = link;
+        // 停止か、載せる前に届いた goaway と行き違った
+        if (stopped_) start_draining(lane, portus::ServiceGoawayReason::planned_stop, moves);
+        if (link->heard_goaway())
+            start_draining(lane, portus::ServiceGoawayReason::request_ids, moves);
         auto pending = std::exchange(queued_, {});
         for (const auto& call : pending) {
-            if (transmit(call, lane)) dial = true;
+            if (transmit(call, lane, moves)) dial = true;
         }
     }
+    tell(moves);
     if (dial) dial_();
 }
 
-void Outbound::on_goaway(const Link& link, std::uint16_t, std::uint16_t) {
-    const auto lock = brief_lock(mutex_);
-    auto* lane = find_lane(link);
-    if (lane == nullptr) return;
-    lane->draining = true;
-    if (lane->in_use_count == 0U) lane->link->close("GOAWAY 排出完了");
+void Outbound::on_goaway(const Link& link, bool redial) {
+    bool dial = false;
+    Moves moves;
+    {
+        const auto lock = brief_lock(mutex_);
+        auto* lane = find_lane(link);
+        if (lane == nullptr) return;
+        start_draining(*lane, portus::ServiceGoawayReason::request_ids, moves);
+        dial = redial && !stopped_ && usable_lane() == nullptr && !std::exchange(dialing_, true);
+    }
+    tell(moves);
+    if (dial) dial_();
+}
+
+void Outbound::wind_down(const Link& link, portus::ServiceGoawayReason reason) {
+    Moves moves;
+    {
+        const auto lock = brief_lock(mutex_);
+        if (auto* lane = find_lane(link)) start_draining(*lane, reason, moves);
+    }
+    tell(moves);
 }
 
 void Outbound::dial_failed(const std::string& reason) {
@@ -300,37 +402,25 @@ void Outbound::on_frame(const Link& link, const portus::ServiceFrame& frame) {
         const auto found = lane->sent.find(frame.request_id);
         if (found != lane->sent.end() && found->second->stage == expected) call = found->second;
         if (!call) {
-            // タイムアウト/forget 済みの番号への遅い応答・push は捨て、END_STREAM=1 で ID を解放する
-            if (frame.kind != Kind::push && lane->abandoned_waiting.erase(frame.request_id) > 0) {
-                if (frame.kind == Kind::error || frame.end_stream)
-                    release_id(*lane, frame.request_id);
-                else
-                    lane->abandoned_pending.insert(frame.request_id);
-                return;
-            }
-            if (frame.kind == Kind::push && lane->abandoned_pending.contains(frame.request_id)) {
-                if (frame.end_stream) {
-                    lane->abandoned_pending.erase(frame.request_id);
-                    release_id(*lane, frame.request_id);
-                }
-                return;
-            }
+            if (lane->left.contains(frame.request_id)) return on_left(*lane, frame);
             lane->link->close("待っていない requestId の応答");
             return;
         }
     }
-    if (frame.kind == Kind::error) return on_error(link, call, frame.body);
-    on_body(link, call, expected, frame.body, frame.end_stream);
+    if (frame.kind == Kind::error) return on_error(link, call, frame);
+    on_body(link, call, expected, frame);
 }
 
 void Outbound::on_body(const Link& link, const CallPtr& call, Stage expected,
-                       std::string_view body, bool end_stream) {
+                       const portus::ServiceFrame& frame) {
+    const bool end_stream = frame.end_stream;
     const auto& read = expected == Stage::Pending ? call->events->push : call->events->response;
     auto next = Next::Broken;
     if (expected == Stage::Pending && !read) {
         next = end_stream ? Next::Finished : Next::Pending;
     } else {
-        const auto decoded = portus::cbor_decode(body, {.max_bytes = max_frame_length_});
+        const auto decoded =
+            portus::cbor_decode(frame.body, {.max_bytes = portus::kServiceFrameMaxLogicalBody});
         if (decoded.value && decoded.value->is_object()) {
             try {
                 next = read ? read(*decoded.value) : Next::Finished;
@@ -340,50 +430,40 @@ void Outbound::on_body(const Link& link, const CallPtr& call, Stage expected,
             }
         }
     }
-    const auto lock = brief_lock(mutex_);
-    auto* lane = find_lane(link);
-    if (next == Next::Broken) {
-        if (lane != nullptr) lane->link->close("応答か push が契約に合わない");
-        return;
-    }
-    // コールバック中に待つのをやめられた
-    if (call->stage != expected) {
-        if (lane != nullptr) {
-            if (expected == Stage::Waiting && lane->abandoned_waiting.erase(call->id) > 0) {
-                if (end_stream)
-                    release_id(*lane, call->id);
-                else
-                    lane->abandoned_pending.insert(call->id);
-            } else if (expected == Stage::Pending && end_stream &&
-                       lane->abandoned_pending.erase(call->id) > 0) {
-                release_id(*lane, call->id);
-            }
+    Moves moves;
+    {
+        const auto lock = brief_lock(mutex_);
+        auto* lane = find_lane(link);
+        if (lane == nullptr) return;
+        if (next == Next::Broken) return lane->link->close("応答か push が契約に合わない");
+        // コールバック中に待つのをやめられた
+        if (call->stage != expected) {
+            if (lane->left.contains(frame.request_id)) on_left(*lane, frame);
+            return;
         }
-        return;
+        if (expected == Stage::Waiting) take_over(call, *lane);
+        if (end_stream) return retire(call, true);
+        if (next == Next::Finished) {
+            // 呼び出し側は終了と判断したが、相手側ストリームは未終端 (END_STREAM=0) のため
+            // 終端 push が届くまで ID を再利用せず保持する
+            const auto ticket = call->ticket;
+            retire(call, false);
+            return leave_id(*lane, frame.request_id, {.ticket = ticket, .answered = true});
+        }
+        if (expected == Stage::Pending) return;
+        call->stage = Stage::Pending;
+        deadlines_.cancel(call->deadline);
+        if (lane->draining) moves.push_back(call->events);
     }
-    if (end_stream) {
-        retire(call, true);
-        return;
-    }
-    if (next == Next::Finished) {
-        // 呼び出し側は終了と判断したが、相手側ストリームは未終端 (END_STREAM=0) のため
-        // 終端 push が届くまで ID を再利用せず保持する
-        auto* active_lane = call->lane;
-        const auto id = call->id;
-        retire(call, false);
-        if (active_lane != nullptr) abandon_pending(*active_lane, id);
-        return;
-    }
-    if (expected == Stage::Pending) return;
-    call->stage = Stage::Pending;
-    deadlines_.cancel(call->deadline);
+    tell(moves);
 }
 
-void Outbound::on_error(const Link& link, const CallPtr& call, std::string_view body) {
-    const auto view = portus::decode_service_error(body);
-    auto diagnostics =
-        view ? portus::cbor_decode(view->diagnostics, {.max_bytes = max_frame_length_})
-             : portus::CborDecoded{};
+void Outbound::on_error(const Link& link, const CallPtr& call, const portus::ServiceFrame& frame) {
+    const auto view = portus::decode_service_error(frame.body);
+    auto diagnostics = view
+                           ? portus::cbor_decode(view->diagnostics,
+                                                 {.max_bytes = portus::kServiceFrameMaxLogicalBody})
+                           : portus::CborDecoded{};
     {
         const auto lock = brief_lock(mutex_);
         auto* lane = find_lane(link);
@@ -391,7 +471,7 @@ void Outbound::on_error(const Link& link, const CallPtr& call, std::string_view 
         if (!diagnostics.value || !diagnostics.value->is_array())
             return lane->link->close("error が配置に合わない");
         if (call->stage != Stage::Waiting) {
-            if (lane->abandoned_waiting.erase(call->id) > 0) release_id(*lane, call->id);
+            if (lane->left.contains(frame.request_id)) on_left(*lane, frame);
             return;
         }
         retire(call, true);

@@ -45,7 +45,6 @@ std::shared_ptr<Services> make_services() {
     };
     out->max_unanswered = 4;
     out->max_pending = 4;
-    out->max_frame_length = 4096;
     out->log = [](const std::string&) {};
     return out;
 }
@@ -68,6 +67,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                             return inbound->on_request(std::move(frame));
                         outbound->on_frame(*link, frame);
                     },
+                .goaway = [&] { outbound->on_goaway(*link, false); },
+                .quiet = [&] { inbound->on_quiet(); },
                 .drained = [&] { inbound->on_drained(); },
                 .closed =
                     [&](const std::string& reason) {

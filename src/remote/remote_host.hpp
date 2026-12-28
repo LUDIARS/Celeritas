@@ -48,6 +48,8 @@ public:
                                                       std::uint16_t port, Accepted accepted);
     void dial(const RemoteTarget& target, Dialed done);
     void post(std::function<void()> task) { thread_.loop().post(std::move(task)); }
+    /** 待ち受けだけをやめる。張ってある接続には触らない。 */
+    void stop_listening();
     /** 待ち受けと、つなぐ途中のものをやめる。last をループの糸で動かしてから戻る。 */
     void stop(const std::function<void()>& last);
 

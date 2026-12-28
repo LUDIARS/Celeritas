@@ -150,13 +150,18 @@ void RemoteHost::start_tls(portus::socket_t fd, const RemoteTarget& target, cons
     shake(route, target.host_header, target.path, done);
 }
 
+void RemoteHost::stop_listening() {
+    thread_.loop().dispatch_sync([this] {
+        if (listener_.fd == kInvalidSocket) return;
+        thread_.loop().remove(listener_.fd);
+        portus::close_socket(std::exchange(listener_.fd, kInvalidSocket));
+    });
+}
+
 void RemoteHost::stop(const std::function<void()>& last) {
+    stop_listening();
     thread_.loop().dispatch_sync([this, &last] {
         if (std::exchange(stopping_, true)) return;
-        if (listener_.fd != kInvalidSocket) {
-            thread_.loop().remove(listener_.fd);
-            portus::close_socket(std::exchange(listener_.fd, kInvalidSocket));
-        }
         for (const auto& [number, dialer] : std::exchange(dialing_, {})) dialer->cancel();
         for (const auto& route : std::set(shaking_)) route->shut("停止した");
         if (last) last();

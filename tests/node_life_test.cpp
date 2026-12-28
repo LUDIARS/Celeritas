@@ -37,6 +37,8 @@ ROUTE_CASE("stop returns with work under way on both sides", route) {
         std::this_thread::sleep_for(50ms);
         reply.finish(cbor(Json::object()));
     });
+    pair.provider.options.stop_drain = 0ms; // 待たずに切る
+    pair.caller.options.stop_drain = 0ms;
     pair.open(route);
     Notes notes;
     pair.peer().send(outgoing(kWork), kUntilItComes, told(notes));
@@ -52,6 +54,72 @@ ROUTE_CASE("stop returns with work under way on both sides", route) {
     pair.caller.node = nullptr;
     peer.send(outgoing(kEcho), kUntilItComes, told(second));
     CHECK_EQ(second.next(), "lost not_sent"s);
+}
+
+namespace {
+/** 先に揃った方が閉じるので、もう一方には「切れた」とだけ見える。 */
+bool folded(Pair& pair) {
+    return eventually([&pair] {
+        return (pair.provider.log_text() + pair.caller.log_text()).contains("両方向を終えた");
+    });
+}
+
+/** 答えを溜めている間に止め、受けた要求の答えが、最後の 1 バイトまで届くことを見る。 */
+void answers_before_it_stops(Route route, bool shared_memory) {
+    constexpr std::size_t kRequests = 8;
+    Kept kept;
+    std::atomic<std::size_t> whole = 0;
+    std::atomic<int> lost = 0;
+    const std::string big(900'000, 'x');
+    Pair pair; // 上のものは、接続が閉じるときにも書かれる
+    pair.provider.options.stop_drain = 1min;
+    for (auto* station : {&pair.provider, &pair.caller})
+        station->options.tuning.shared_memory = shared_memory;
+    pair.provider.on(kWork, [&kept](Request&&, Reply reply) { kept.add(std::move(reply)); });
+    pair.open(route);
+    const auto port = pair.provider.port;
+    for (std::size_t n = 0; n < kRequests; ++n) {
+        pair.peer().send(outgoing(kWork), kUntilItComes,
+                         {.response =
+                              [&](const Json& body) {
+                                  whole += body.at("blob").as_string() == big ? 1 : 0;
+                                  return Next::Finished;
+                              },
+                          .lost = [&lost](Lost, const std::string&) { ++lost; }});
+    }
+    const auto replies = kept.wait(kRequests);
+    std::jthread stopping([&pair] { pair.provider.node->stop(); });
+    for (const auto& reply : replies) CHECK(reply.finish(cbor(Json::object({{"blob", big}}))));
+    stopping.join();
+    CHECK(eventually([&] { return whole + static_cast<std::size_t>(lost) == kRequests; }));
+    CHECK_EQ(whole.load(), kRequests);
+    CHECK(folded(pair));
+
+    // 同じ名前で始まり直せば、次の要求でつながる
+    pair.provider.close();
+    pair.provider.port = port;
+    pair.provider.open(route);
+    CHECK_EQ(line_of(pair.peer().call(outgoing(kEcho), kUntilItComes)), "{}"s);
+}
+} // namespace
+
+ROUTE_CASE("stop answers what it took, to the last byte", route) {
+    answers_before_it_stops(route, false);
+}
+
+TEST_CASE("stop answers what it took, to the last byte [shared memory]") {
+    answers_before_it_stops(Route::Local, true);
+}
+
+ROUTE_CASE("an idle connection folds at once", route) {
+    Pair pair;
+    pair.provider.options.stop_drain = 1min;
+    pair.open(route);
+    CHECK_EQ(line_of(pair.peer().call(outgoing(kEcho), kUntilItComes)), "{}"s);
+    const auto start = std::chrono::steady_clock::now();
+    pair.provider.node->stop();
+    CHECK(std::chrono::steady_clock::now() - start < 30s);
+    CHECK(folded(pair));
 }
 
 TEST_CASE("the same PC is tried first, then the url") {

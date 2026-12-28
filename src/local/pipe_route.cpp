@@ -40,7 +40,7 @@ bool PipeRoute::write(std::string_view head, std::string_view body) {
     bool too_much = false;
     {
         const auto lock = brief_lock(out_mutex_);
-        if (shut_.load()) return false;
+        if (shut_.load() || !leaving_.empty()) return false;
         pending_.append(head).append(body);
         const auto left = pending_.size() - pending_at_;
         buffered_.store(left, std::memory_order_relaxed);
@@ -65,6 +65,7 @@ void PipeRoute::flush() {
     bool drained = false;
     bool failed = false;
     bool want_write = false;
+    std::string leaving;
     {
         const auto lock = brief_lock(out_mutex_);
         flush_posted_ = false;
@@ -89,6 +90,7 @@ void PipeRoute::flush() {
             pending_.erase(0, std::exchange(pending_at_, 0));
         }
         buffered_.store(pending_.size() - pending_at_, std::memory_order_relaxed);
+        if (drained && !pipe_->unsent()) leaving = leaving_;
     }
     if (failed) return finish("相手が読まない");
     if (want_write != watching_write_) {
@@ -98,6 +100,7 @@ void PipeRoute::flush() {
     if (drained) {
         if (const auto sink = sink_) sink->on_drained();
     }
+    if (!leaving.empty()) finish(leaving, true);
 }
 
 void PipeRoute::shut(const std::string& reason) {
@@ -105,13 +108,25 @@ void PipeRoute::shut(const std::string& reason) {
     reactor_.post([self = shared_from_this(), reason] { self->finish(reason); });
 }
 
-void PipeRoute::finish(const std::string& reason) {
+void PipeRoute::leave(const std::string& reason) {
+    {
+        const auto lock = brief_lock(out_mutex_);
+        if (shut_.load() || !leaving_.empty()) return;
+        leaving_ = reason;
+    }
+    reactor_.post([self = shared_from_this()] { self->flush(); });
+}
+
+void PipeRoute::finish(const std::string& reason, bool sent_all) {
     shut_.store(true);
     if (watching_write_) {
         watching_write_ = false;
         pipe_->watch_writable(false);
     }
-    pipe_->close();
+    if (sent_all)
+        pipe_->leave();
+    else
+        pipe_->close();
     if (const auto sink = std::exchange(sink_, nullptr)) sink->on_closed(reason);
 }
 

@@ -133,6 +133,12 @@ void ServiceCore::settle(Output& out) {
             if (frame.kind == Kind::push && !desk_.holds(frame.to.connection))
                 filled.insert(frame.to.connection);
         }
+        // 届け先が移った。元の番号で始めた続きを送り切ってから、移った先に答える。まだ始めていない
+        // 行は、移った先の答えに入る
+        for (const auto& to : batch.released) {
+            const auto same = [&to](const auto& frame) { return frame.to == to; };
+            if (std::ranges::none_of(batch.frames, same)) hand_off(to);
+        }
         for (auto& frame : batch.frames) {
             // 封筒が一つに収まらなければ、応答の後に残りが push で続く
             const bool ends = std::ranges::contains(batch.released, frame.to) &&
@@ -176,6 +182,13 @@ void ServiceCore::deliver(portus::ChainOutgoing& frame, bool ends) {
     }
     // 接続がもう無ければ、続きは、張り直した接続の ReadChain で受け取られる
     if (!slot.reply.pending(std::move(frame.body), source(number))) close_slot(number);
+}
+
+void ServiceCore::hand_off(const ChainDestination& to) {
+    const auto found = slots_.find(to.connection);
+    if (found == slots_.end()) return;
+    found->second.reply.release();
+    close_slot(to.connection);
 }
 
 void ServiceCore::finish_sending(const ChainDestination& to) {

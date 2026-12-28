@@ -8,7 +8,7 @@
       "pathPattern": "(^|/)src/local/[^/]+$"
     },
     {
-      "pathPattern": "(^|/)tests/unit_test\\.cpp$"
+      "pathPattern": "(^|/)tests/(?:unit|local_route)_test\\.cpp$"
     }
   ],
   "specRefs": [

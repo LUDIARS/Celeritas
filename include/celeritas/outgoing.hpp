@@ -5,6 +5,7 @@
 // 一つの要求について、Events は次のどれかの順で呼ばれ、finished / error / lost
 // の後は何も呼ばれない。
 //   response(finished) | error | lost | response(pending) → push(pending)* → push(finished) か lost
+// leaving だけは終わりではなく、response(pending) の後に、多くて一度呼ばれる。
 #pragma once
 
 #include <portus/json.hpp>
@@ -62,6 +63,11 @@ struct Events {
     std::function<Next(const portus::Json& body)> push{};
     /** reason は表示用。 */
     std::function<void(Lost lost, const std::string& reason)> lost{};
+    /**
+     * 続きを待っている接続を、両端が畳み始めた。続きはこの接続でも届くが、長く続くものは、新しい要求
+     * (ReadChain) の replaces にこの要求を入れて、新しい接続へ移す。移さなくてもよい。
+     */
+    std::function<void()> leaving{};
 };
 
 struct Answer {

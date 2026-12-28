@@ -2,7 +2,7 @@
 
 サービス同士の、双方向の通信ライブラリ (C++23)。ラテン語で「速さ」。プロジェクトコードは `Ct`。
 
-- **同じ PC の相手とは共有メモリ、別の PC の相手とは WebSocket (TLS 1.3 の相互認証の上)** でつなぐ。どちらになるかは、呼ぶ側のコードに現れない。
+- **同じ PC の相手とは管 (名前付きパイプか AF_UNIX。両端が選べば共有メモリ)、別の PC の相手とは WebSocket (TLS 1.3 の相互認証の上)** でつなぐ。どちらになるかは、呼ぶ側のコードに現れない。
 - **双方向**。つないだ側に関係なく、どちらからも要求と push を出せる。
 - **ステートフルプロセスチェーン** ([AIFormat](https://github.com/LUDIARS/AIFormat) の `protocol/stateful-process-chain.md`) をそのまま載せられる。
 
@@ -24,7 +24,7 @@ options.operations = {{.number = 0x7f01, .contract_versions = {1}, .errors = kEr
                        }}};
 auto started = celeritas::Node::start(std::move(options));
 
-// 同じ PC に beta が居れば共有メモリ、居なければ url へつなぐ
+// 同じ PC に beta が居れば管 (IPC) で、居なければ url へつなぐ
 auto beta = started.node->peer({.service = "beta", .url = "wss://box.example:7443"});
 auto answer = beta.call(request, std::chrono::seconds(2));
 ```
@@ -34,6 +34,7 @@ auto answer = beta.call(request, std::chrono::seconds(2));
 
 - `peer_check` は、どの鍵の相手を認めるかを決める。空では始められず、検証を切る設定は無い。
 - `RunsOn::IoThread` の操作は糸の受け渡しが無く、一番速い。待つ仕事には使わない。
+- `stop` は、受けた要求に答え終えてから接続を閉じる。待つのは `stop_drain` (既定 1 秒) まで。
 - `LocalTuning::spin` は、続けて来る要求のために次を見張る時間。0 にすると、待つ間の CPU をまったく使わない。
 
 ## 組み立て
@@ -60,6 +61,6 @@ add_custom_command(TARGET <サービス> POST_BUILD COMMAND_EXPAND_LISTS
 
 ## 計測
 
-`-DCELERITAS_BUILD_BENCH=ON` で作る。`celeritas_methods` は運び方の比較、`celeritas_round_trip` は公開の口での往復、`celeritas_stages` と `celeritas_steps` はその内訳。
+`-DCELERITAS_BUILD_BENCH=ON` で作る。`celeritas_methods` は運び方の比較、`celeritas_round_trip` は公開の口での往復、`celeritas_stages` と `celeritas_steps` はその内訳、`celeritas_chunks` は分割の版の定数の確かめ。
 
 サービスが Lorica と Lapilli をソースのまま取り込んでいても、先に `add_subdirectory` していればそのターゲットを使う。例は [tests/consumer](tests/consumer/CMakeLists.txt)。

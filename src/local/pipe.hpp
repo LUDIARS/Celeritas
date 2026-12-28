@@ -55,7 +55,13 @@ public:
     /** 1 バイトを送る。送れなくても待たない (前の 1
      * バイトがまだ届いていないだけなので、相手は起きる)。 */
     virtual void ring_bell() noexcept = 0;
+    /** すぐに閉じる。相手がまだ読んでいない分は、失われることがある。 */
     virtual void close() = 0;
+    /** write_some で受け取った分のうち、まだ相手へ渡していないものがあるか。無くなれば writable
+     * が来る。 */
+    [[nodiscard]] virtual bool unsent() const = 0;
+    /** 渡した分を相手が読めるまま残して閉じる。unsent が無くなってから呼ぶ。 */
+    virtual void leave() = 0;
 
     /** 共有メモリを相手に渡す準備をする。戻り値を、次の write で相手へ伝える。 */
     [[nodiscard]] virtual std::optional<std::uint64_t> hand_over(const SharedRegion& region) = 0;
