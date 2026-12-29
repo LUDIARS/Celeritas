@@ -40,7 +40,7 @@ void Reply::wake() const {
 }
 
 void Reply::release() const {
-    if (const auto to = state_->target()) to->release(state_->exchange);
+    if (const auto to = state_->target()) to->hand_off(state_->exchange);
 }
 
 bool Reply::open() const { return state_->exchange->open; }

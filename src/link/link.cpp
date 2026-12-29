@@ -1,6 +1,8 @@
 // Domain: connection
 #include "link.hpp"
 
+#include "pause.hpp"
+
 #include <lorica/contracts.hpp>
 
 #include <algorithm>
@@ -11,8 +13,9 @@ namespace celeritas {
 
 namespace {
 constexpr std::size_t kMinFrameLength = 1024;
-constexpr std::size_t kMaxFrameLength = std::size_t{16} * 1024 * 1024;
-constexpr std::size_t kMinBudget = 64;
+/** これを超えるものは、受け手が wire の版の定数で切る。 */
+constexpr std::size_t kMaxFrameLength =
+    portus::kServiceFrameMaxLogicalBody + detail::kLogicalBodyMargin;
 constexpr std::size_t kMinRing = std::size_t{64} * 1024;
 constexpr std::size_t kMaxRing = std::size_t{16} * 1024 * 1024;
 constexpr std::chrono::microseconds kLongestSpin{1000};
@@ -25,18 +28,14 @@ bool valid(const ConnectionLimits& limits) {
         return value > milliseconds(0) && value <= kLongest;
     };
     const auto valid_budget = [&](std::size_t budget) {
-        return budget >= kMinBudget && budget <= portus::kServiceFrameMaxWireBytes;
+        return budget >= portus::kServiceBudgetMin && budget <= portus::kServiceFrameMaxWireBytes;
     };
     return limits.max_frame_length >= kMinFrameLength &&
            limits.max_frame_length <= kMaxFrameLength &&
            limits.max_buffered / 2 >= limits.max_frame_length &&
            valid_budget(limits.local_frame_budget) && valid_budget(limits.remote_frame_budget) &&
-           limits.min_non_final_fragment >= 1 &&
-           limits.min_non_final_fragment <= portus::kServiceFrameMaxChunkFragment &&
-           limits.max_chunks_per_message >= 2 && limits.max_chunks_per_message <= 65535 &&
-           limits.max_reassemblies >= 1 && limits.max_reassembly_bytes >= limits.max_frame_length &&
-           in_range(limits.reassembly_timeout) && in_range(limits.handshake_timeout) &&
-           in_range(limits.ping_interval) && in_range(limits.pong_timeout);
+           in_range(limits.handshake_timeout) && in_range(limits.ping_interval) &&
+           in_range(limits.pong_timeout);
 }
 
 bool valid(const LocalTuning& tuning) {
@@ -53,16 +52,8 @@ using Kind = portus::ServiceFrameKind;
 
 namespace {
 
-portus::ServiceReassemblyLimits reassembly_limits_of(const ConnectionLimits& limits) {
-    return portus::ServiceReassemblyLimits{
-        .max_logical_body = limits.max_frame_length - kLogicalBodyMargin,
-        .min_non_final_fragment = limits.min_non_final_fragment,
-        .max_chunks = limits.max_chunks_per_message,
-        .max_concurrent = limits.max_reassemblies,
-        .max_total_bytes = limits.max_reassembly_bytes,
-        .timeout = limits.reassembly_timeout,
-    };
-}
+/** 途切れたチャンクを、期限の後にもう一度見るまで。期限は最後のチャンクから数えるので、延びる。 */
+constexpr std::chrono::milliseconds kChunkRecheck{1000};
 
 } // namespace
 
@@ -70,32 +61,49 @@ Link::Link(std::shared_ptr<ByteRoute> route, PeerIdentity peer, const Connection
     : route_(std::move(route)),
       peer_(std::move(peer)),
       limits_(limits),
-      reader_(portus::kServiceFrameMaxWireBytes),
-      reassembler_(reassembly_limits_of(limits)) {}
+      reader_(portus::kServiceFrameMaxWireBytes) {}
 
 void Link::open(Events events) {
     events_ = std::make_shared<Events>(std::move(events));
-    last_frame_ = Clock::now();
+    last_frame_ = route_->now();
     route_->start(shared_from_this());
     watch(limits_.ping_interval);
 }
 
 bool Link::send(Kind kind, std::uint16_t request_id, std::string_view body, bool end_stream) {
     if (body.size() > max_body()) return false;
-    const auto frames = portus::encode_service_message(kind, request_id, body, end_stream,
-                                                       frame_budget(), max_body());
+    const auto frames =
+        portus::encode_service_message(kind, request_id, body, end_stream, frame_budget());
     if (!frames) return false;
-    for (const auto& wire : *frames) {
-        if (!route_->write(wire, {})) return false;
-    }
-    return true;
+    if (frames->size() == 1) return route_->write(frames->front(), {});
+    const auto lock = brief_lock(split_mutex_);
+    return std::ranges::all_of(*frames,
+                               [this](const std::string& wire) { return route_->write(wire, {}); });
 }
 
-bool Link::send_goaway(std::uint16_t last_accepted_id, std::uint16_t reason_code) {
-    const std::string body = portus::encode_service_goaway(
-        {.last_accepted_id = last_accepted_id, .reason_code = reason_code});
-    const auto wire = portus::encode_service_frame(Kind::goaway, 0, body, true);
-    return wire && route_->write(*wire, {});
+void Link::say_goaway(portus::ServiceGoawayReason reason) {
+    if ((parting_.fetch_or(kSaid) & kSaid) != 0U) return;
+    const std::string body =
+        portus::encode_service_goaway({.last_accepted_id = last_accepted_id_.load(),
+                                       .reason_code = static_cast<std::uint16_t>(reason)});
+    if (const auto wire = portus::encode_service_frame(Kind::goaway, 0, body, true))
+        route_->write(*wire, {});
+}
+
+/** 4 つが揃った 1 回だけ、閉じる。 */
+void Link::part(unsigned what) {
+    constexpr unsigned kAll = kSaid | kHeard | kOwnDone | kPeerDone;
+    const auto before = parting_.fetch_or(what);
+    if ((before | what) != kAll || before == kAll) return;
+    route_->leave("goaway を返し合い、両方向を終えた");
+    // 相手が読まなければ、渡し終わらない
+    route_->post([weak = weak_from_this()] {
+        const auto self = weak.lock();
+        if (!self) return;
+        self->route_->after(self->limits_.pong_timeout, [weak] {
+            if (const auto late = weak.lock()) late->close("畳む間に、相手が読まない");
+        });
+    });
 }
 
 void Link::on_bytes(std::string_view bytes) {
@@ -110,7 +118,7 @@ void Link::on_bytes(std::string_view bytes) {
 }
 
 void Link::on_frame(portus::ServiceFrame&& frame) {
-    const auto now = Clock::now();
+    const auto now = route_->now();
     last_frame_ = now;
     if (frame.kind == Kind::ping || frame.kind == Kind::pong) {
         if (!frame.body.empty()) return close("中身のある ping か pong");
@@ -122,17 +130,44 @@ void Link::on_frame(portus::ServiceFrame&& frame) {
         return;
     }
     if (frame.kind == Kind::goaway) {
-        const auto view = portus::decode_service_goaway(frame.body);
-        if (!view) return close("GOAWAY が配置に合わない");
-        if (const auto events = events_; events && events->goaway)
-            events->goaway(view->last_accepted_id, view->reason_code);
+        // どの理由でも扱いは同じ。lastAcceptedId は記録で、受け付けられたかの判定には使わない
+        if (!portus::decode_service_goaway(frame.body)) return close("GOAWAY が配置に合わない");
+        if ((parting_.fetch_or(kHeard) & kHeard) != 0U) return;
+        const auto events = events_;
+        if (events->goaway) events->goaway();
+        if (events->quiet && !assembling_) events->quiet();
         return;
     }
+    // peer_requests_over を見る側に、渡し終える前の要求を見落とさせない
+    assembling_ = true;
     auto logical = reassembler_.push(std::move(frame), now);
     if (reassembler_.failed()) return close("チャンクの違反");
-    if (!logical) return;
     // 呼び先が閉じても、呼んでいる間は残す
-    if (const auto events = events_) events->frame(std::move(*logical));
+    const auto events = events_;
+    if (logical) {
+        if (logical->kind == Kind::request) last_accepted_id_ = logical->request_id;
+        events->frame(std::move(*logical));
+    }
+    if (reassembler_.active_count() == 0) {
+        assembling_ = false;
+        if (events->quiet && heard_goaway()) events->quiet();
+    } else if (!std::exchange(watching_chunks_, true)) {
+        watch_chunks(portus::kServiceFrameReassemblyIdle);
+    }
+}
+
+void Link::watch_chunks(std::chrono::milliseconds delay) {
+    route_->after(delay, [weak = weak_from_this()] {
+        const auto self = weak.lock();
+        if (self && self->events_) self->check_chunks();
+    });
+}
+
+/** ping の間隔は期限より長いので、組み立て途中のものがある間だけ、別に見る。 */
+void Link::check_chunks() {
+    if (!reassembler_.check_timeouts(route_->now())) return close("チャンクの時間切れ");
+    watching_chunks_ = reassembler_.active_count() > 0;
+    if (watching_chunks_) watch_chunks(kChunkRecheck);
 }
 
 void Link::on_drained() {
@@ -157,8 +192,7 @@ std::uint16_t Link::next_ping_id() noexcept {
 }
 
 void Link::check_alive() {
-    const auto now = Clock::now();
-    if (!reassembler_.check_timeouts(now)) return close("チャンクの時間切れ");
+    const auto now = route_->now();
     if (awaiting_pong_) {
         if (now >= pong_due_) return close("pong が返らない");
         return watch(std::chrono::ceil<std::chrono::milliseconds>(pong_due_ - now));

@@ -40,8 +40,8 @@ public:
     };
     using Dialed = std::function<void(std::shared_ptr<Link> link, const Failure& failure)>;
 
-    LocalHost(Reactor& reactor, TlsContexts tls, const ConnectionLimits& limits,
-              bool shared_memory, std::size_t ring_bytes, std::size_t max_handshakes,
+    LocalHost(Reactor& reactor, TlsContexts tls, const ConnectionLimits& limits, bool shared_memory,
+              std::size_t ring_bytes, std::size_t max_handshakes,
               std::function<void(const std::string&)> log);
     ~LocalHost();
     LocalHost(const LocalHost&) = delete;
@@ -49,6 +49,8 @@ public:
 
     [[nodiscard]] bool listen(const std::string& name, Accepted accepted);
     void dial(const std::string& name, Dialed done);
+    /** 待ち受けだけをやめる。張ってある接続には触らない。 */
+    void stop_listening() { reactor_.poller().stop_listening(); }
     /** 待ち受けと、確かめる途中のものをやめる。 */
     void shut_down();
 

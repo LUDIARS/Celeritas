@@ -24,14 +24,15 @@ struct Waiter {
 
 Peer::Peer(std::shared_ptr<State> state) : state_(std::move(state)) {}
 
-Peer::Ticket Peer::send(Outgoing request, std::chrono::milliseconds wait, Events events) const {
+Peer::Ticket Peer::send(Outgoing request, std::chrono::milliseconds wait, Events events,
+                        std::vector<Ticket> replaces) const {
     // 動かしている間、Node の中身を生かす
     const auto core = state_->core.lock();
     if (!core) {
         if (events.lost) events.lost(Lost::NotSent, "停止した");
         return 0;
     }
-    return state_->outbound->submit(request, wait, std::move(events));
+    return state_->outbound->submit(request, wait, std::move(events), std::move(replaces));
 }
 
 Forgotten Peer::forget(Ticket ticket) const {

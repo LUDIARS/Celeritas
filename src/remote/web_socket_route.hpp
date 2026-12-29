@@ -39,6 +39,7 @@ public:
     void start(std::shared_ptr<RouteSink> sink) override;
     bool write(std::string_view head, std::string_view body) override;
     void shut(const std::string& reason) override;
+    void leave(const std::string& reason) override;
     [[nodiscard]] std::size_t buffered() const override { return posted_.load() + unsent_.load(); }
     void post(std::function<void()> task) override { loop_.post(std::move(task)); }
     void after(std::chrono::milliseconds delay, std::function<void()> task) override;
@@ -58,6 +59,7 @@ private:
     void upgraded();
     void fail(const std::string& reason);
     void hang_up();
+    void leave_if_sent();
     void send_frame(portus::Opcode opcode, std::string_view payload);
 
     portus::EventLoop& loop_;
@@ -68,6 +70,7 @@ private:
     std::atomic<std::size_t> posted_{0}; // ループの糸へ渡した途中の量
     std::atomic<std::size_t> unsent_{0}; // conn_ に溜まっている量
     std::atomic<bool> shut_{false};
+    std::atomic<bool> leaving_{false};
 
     // ここから下はループの糸だけが触る
     Stage stage_ = Stage::Tls;
@@ -79,6 +82,8 @@ private:
     bool in_message_ = false;
     std::string early_; // start の前に届いた分
     std::string reason_;
+    std::string leave_reason_; // 空でなければ、送り終えたら閉じる
+    std::chrono::milliseconds hang_up_after_;
     std::shared_ptr<RouteSink> sink_;
 };
 

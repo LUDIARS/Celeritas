@@ -188,16 +188,9 @@ public:
         bell_pending_ = !::WriteFile(handle_.get(), &kBell, 1, &size, &bell_) &&
                         ::GetLastError() == ERROR_IO_PENDING;
     }
-    void close() override {
-        events_ = nullptr;
-        if (std::exchange(shut_, true)) return;
-        ::CancelIoEx(handle_.get(), nullptr);
-        settle_bell();
-        // 相手の読み取り・書き込みを終わらせる。待っている完了が、最後の参照を放す
-        const std::lock_guard lock(bell_mutex_);
-        ::DisconnectNamedPipe(handle_.get());
-        if (!reading_ && !writing_) handle_.reset();
-    }
+    void close() override { end(true); }
+    [[nodiscard]] bool unsent() const override { return writing_; }
+    void leave() override { end(false); }
     /** 相手のプロセスへ写す。相手の権限が上で開けないときは、自分の番号を伝えて取りに来てもらう。
      */
     std::optional<std::uint64_t> hand_over(const SharedRegion& region) override {
@@ -222,6 +215,18 @@ public:
 
 private:
     static constexpr char kBell = '!';
+
+    /** 相手の読み取り・書き込みを終わらせる。待っている完了が、最後の参照を放す。 */
+    void end(bool drop_unread) {
+        events_ = nullptr;
+        if (std::exchange(shut_, true)) return;
+        ::CancelIoEx(handle_.get(), nullptr);
+        settle_bell();
+        const std::lock_guard lock(bell_mutex_);
+        // これを呼ぶと、相手がまだ読んでいない分も捨てられる。番号を閉じるだけなら、読み終わるまで残る
+        if (drop_unread) ::DisconnectNamedPipe(handle_.get());
+        if (!reading_ && !writing_) handle_.reset();
+    }
 
     /** 完了を IOCP に積まない書き込み。最下位ビットを立てた event を使う (Windows の決まり)。 */
     [[nodiscard]] OVERLAPPED quiet() const {
@@ -304,8 +309,7 @@ public:
         : port_(std::move(port)), me_(std::move(me)), only_me_(std::move(only_me)) {}
     ~PipePoller() override {
         stop_listening();
-        // 取り消した待ちの完了が全部届くまで、OVERLAPPED を手放せない
-        while (*outstanding_ > 0) wait(std::chrono::milliseconds(100));
+        settle();
     }
 
     bool listen(const std::string& name,
@@ -326,6 +330,11 @@ public:
         for (const auto& [number, one] : offers_)
             ::CancelIoEx(one->pipe.get(), &one->waiting.overlapped);
         accepted_ = nullptr;
+    }
+    /** 取り消した待ちの完了が全部届くまで、OVERLAPPED も管の番号も手放せない。番号が 1
+     * つでも残ると、 同じ名前では待ち受けられない。 */
+    void settle() override {
+        while (*outstanding_ > 0) wait(std::chrono::milliseconds(100));
     }
     Dialed dial(const std::string& name) override {
         const auto path = pipe_path(name);

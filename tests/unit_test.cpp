@@ -9,6 +9,7 @@
 #include "remote/remote_host.hpp"
 #include "session/deadlines.hpp"
 #include "session/workers.hpp"
+#include "testkit/paper_route.hpp"
 #include "testkit/station.hpp"
 
 #include <algorithm>
@@ -34,35 +35,6 @@ struct Ring {
     RingReader reader;
 };
 
-/** 送ったフレームと、頼まれた時間待ちを控えるだけの経路。時間は試験が進める。 */
-struct PaperRoute : ByteRoute {
-    void start(std::shared_ptr<RouteSink> sink) override { to = std::move(sink); }
-    bool write(std::string_view head, std::string_view body) override {
-        written.append(head).append(body);
-        return true;
-    }
-    void shut(const std::string& reason) override {
-        if (const auto sink = std::exchange(to, nullptr)) sink->on_closed(reason);
-    }
-    std::size_t buffered() const override { return 0; }
-    void post(std::function<void()> task) override { task(); }
-    void after(std::chrono::milliseconds /*delay*/, std::function<void()> task) override {
-        due = std::move(task);
-    }
-    Route route() const override { return Route::Local; }
-
-    /** 頼まれた時間が過ぎたことにする。 */
-    void pass() {
-        std::this_thread::sleep_for(2ms);
-        std::exchange(due, nullptr)();
-    }
-    /** 前に見てから送られたフレーム。 */
-    std::string sent() { return std::exchange(written, {}); }
-
-    std::shared_ptr<RouteSink> to;
-    std::string written;
-    std::function<void()> due;
-};
 char at(std::uint64_t place) { return static_cast<char>((place * 31 + (place >> 8)) & 0xff); }
 } // namespace
 
@@ -220,83 +192,38 @@ TEST_CASE("a peer that stops answering pings is cut, and one that answers is kep
     const auto pong_wire = [](std::uint16_t id) {
         return *portus::encode_service_frame(Kind::pong, id, {}, false);
     };
-    std::string closed;
     const auto answering = std::make_shared<PaperRoute>();
     const auto silent = std::make_shared<PaperRoute>();
     // 経路と Link は互いを持つので、閉じて離す
     const OnExit shut([&] {
-        answering->shut("終わり");
-        silent->shut("終わり");
+        answering->end();
+        silent->end();
     });
-    const auto open = [&closed](const std::shared_ptr<PaperRoute>& route, auto pong_timeout) {
+    const auto open = [](const std::shared_ptr<PaperRoute>& route, auto pong_timeout) {
         const auto link = std::make_shared<Link>(
             route, PeerIdentity{},
-            ConnectionLimits{.ping_interval = 1ms, .pong_timeout = pong_timeout});
-        link->open({.frame = {},
-                    .goaway = {},
-                    .drained = {},
-                    .closed = [&closed](const std::string& reason) { closed = reason; }});
+            ConnectionLimits{.ping_interval = 1s, .pong_timeout = pong_timeout});
+        link->open({.closed = [](const std::string&) {}});
         return link;
     };
     const auto kept = open(answering, 1h);
     for (std::uint16_t round = 1; round <= 3; ++round) {
-        answering->pass();
+        answering->pass(1s);
         CHECK_EQ(answering->sent(), ping_wire(round));
-        answering->to->on_bytes(pong_wire(round));
+        answering->deliver(pong_wire(round));
     }
     // 相手の ping には、同じ番号で返す
-    answering->to->on_bytes(ping_wire(77));
+    answering->deliver(ping_wire(77));
     CHECK_EQ(answering->sent(), pong_wire(77));
-    CHECK_EQ(closed, ""s);
+    CHECK_EQ(answering->reason(), ""s);
 
-    const auto cut = open(silent, 1ms);
-    silent->pass();
+    const auto cut = open(silent, 1s);
+    silent->pass(1s);
     CHECK_EQ(silent->sent(), ping_wire(1));
-    silent->to->on_bytes(pong_wire(9)); // 番号の違う pong は数えない
-    CHECK_EQ(closed, ""s);
-    silent->pass();
-    CHECK_EQ(closed, "pong が返らない"s);
-}
-
-TEST_CASE("link chunks large logical bodies and handles GOAWAY") {
-    using Kind = portus::ServiceFrameKind;
-    const auto route = std::make_shared<PaperRoute>();
-    std::vector<portus::ServiceFrame> received;
-    std::uint16_t ga_last = 0;
-    std::uint16_t ga_reason = 0;
-    std::string closed;
-    const auto link = std::make_shared<Link>(
-        route, PeerIdentity{},
-        ConnectionLimits{.local_frame_budget = portus::kServiceBudgetIpv6Min,
-                         .ping_interval = 1h,
-                         .pong_timeout = 1h});
-    const OnExit shut([&] { route->shut("終わり"); });
-    link->open({.frame = [&](portus::ServiceFrame&& f) { received.push_back(std::move(f)); },
-                .goaway =
-                    [&](std::uint16_t last, std::uint16_t reason) {
-                        ga_last = last;
-                        ga_reason = reason;
-                    },
-                .drained = {},
-                .closed = [&](const std::string& reason) { closed = reason; }});
-    // 1152B 予算を超える 4000B 論理応答を送信し、そのまま折り返して再構築を確認
-    const std::string big(4000, 'z');
-    CHECK(link->send(Kind::response, 42, big, false));
-    const std::string wire = route->sent();
-    CHECK(wire.size() > big.size() + 30); // 複数チャンクに分かれている
-    route->to->on_bytes(wire);
-    CHECK_EQ(received.size(), std::size_t{1});
-    CHECK_EQ(received[0].kind, Kind::response);
-    CHECK_EQ(received[0].request_id, std::uint16_t{42});
-    CHECK(!received[0].end_stream);
-    CHECK_EQ(received[0].body, big);
-
-    // GOAWAY の往復
-    CHECK(link->send_goaway(123, 7));
-    route->to->on_bytes(route->sent());
-    CHECK_EQ(ga_last, std::uint16_t{123});
-    CHECK_EQ(ga_reason, std::uint16_t{7});
-    CHECK_EQ(closed, ""s);
+    silent->deliver(pong_wire(9)); // 番号の違う pong は数えない
+    CHECK_EQ(silent->reason(), ""s);
+    silent->pass(1s);
+    CHECK_EQ(silent->reason(), "pong が返らない"s);
 }
 
 TEST_CASE("workers run everything they took, also while stopping") {

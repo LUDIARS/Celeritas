@@ -47,9 +47,9 @@ std::string_view text_at(const SharedRegion& region, std::size_t offset, std::si
 }
 
 std::uint16_t read_u16_be(std::string_view in) noexcept {
-    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(static_cast<std::uint8_t>(in[0]))
-                                       << 8) |
-                                      static_cast<std::uint8_t>(in[1]));
+    return static_cast<std::uint16_t>(
+        (static_cast<std::uint16_t>(static_cast<std::uint8_t>(in[0])) << 8) |
+        static_cast<std::uint8_t>(in[1]));
 }
 
 std::uint32_t read_u32_be(std::string_view in) noexcept {
@@ -114,7 +114,7 @@ bool RingRoute::write(std::string_view head, std::string_view body) {
     bool cleared = false;
     {
         const auto lock = brief_lock(out_mutex_);
-        if (shut_.load()) return false;
+        if (shut_.load() || !leaving_.empty()) return false;
         const std::array<std::string_view, 4> parts{slot_head_view, head, body, slot_crc_view};
         if (pending_.empty()) {
             bool blocked = false;
@@ -173,6 +173,7 @@ bool RingRoute::flush() {
     bool bell = false;
     std::size_t before = 0;
     std::size_t left = 0;
+    std::string leaving;
     {
         const auto lock = brief_lock(out_mutex_);
         before = buffered_.load();
@@ -181,12 +182,14 @@ bool RingRoute::flush() {
         buffered_.store(left);
         bell = writer_.reader_needs_bell();
         if (writer_.broken()) shut("輪の位置の違反");
+        if (left == 0) leaving = leaving_;
     }
     if (bell) pipe_->ring_bell();
     if (left == 0 && sink_) {
         const auto sink = sink_;
         sink->on_drained();
     }
+    if (!leaving.empty()) shut(leaving);
     return left < before;
 }
 
@@ -254,6 +257,14 @@ void RingRoute::peer_gone() {
 void RingRoute::shut(const std::string& reason) {
     if (shut_.exchange(true)) return;
     reactor_.post([self = shared_from_this(), reason] { self->finish(reason); });
+}
+
+/** 輪に書いた分は、管が閉じた後でも相手が読み終える (peer_gone)。 */
+void RingRoute::leave(const std::string& reason) {
+    const auto lock = brief_lock(out_mutex_);
+    if (shut_.load() || !leaving_.empty()) return;
+    leaving_ = reason;
+    if (pending_.empty()) shut(reason);
 }
 
 void RingRoute::finish(const std::string& reason) {

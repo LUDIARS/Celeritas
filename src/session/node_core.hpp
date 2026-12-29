@@ -12,6 +12,7 @@
 
 #include <celeritas/node.hpp>
 
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -48,6 +49,7 @@ private:
     void arrived(const std::shared_ptr<Link>& link, const std::string* wanted);
     void open(const std::shared_ptr<Link>& link, bool accepted);
     void closed(const SessionPtr& session, const std::string& reason);
+    void wind_down();
     void recheck(Link& link) const;
     void dial_remote(const std::shared_ptr<Peer::State>& peer, const PeerAddress& address,
                      const std::string& local_reason);
@@ -66,6 +68,8 @@ private:
     std::set<SessionPtr> sessions_;
     std::size_t accepted_ = 0;
     std::unique_ptr<RemoteHost> remote_; // 別の PC を使うまで作らない
+    std::condition_variable none_left_;  // sessions_ が空になった
+    bool leaving_ = false;               // 新しい接続は受けず、張ってある接続を畳んでいる
     bool stopping_ = false;
 };
 

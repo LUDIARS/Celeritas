@@ -23,6 +23,7 @@ public:
         if (std::exchange(shut_, true)) return;
         reason_ = reason;
     }
+    void leave(const std::string& reason) override { shut(reason); }
     [[nodiscard]] std::size_t buffered() const override { return 0; }
     void post(std::function<void()> task) override { tasks_.push_back(std::move(task)); }
     void after(std::chrono::milliseconds, std::function<void()>) override {}

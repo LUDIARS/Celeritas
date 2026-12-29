@@ -92,6 +92,7 @@ private:
     void close_slot(std::uint64_t number);
     void settle(Output& out);
     void deliver(portus::ChainOutgoing& frame, bool ends);
+    void hand_off(const portus::ChainDestination& to);
     void finish_sending(const portus::ChainDestination& to);
     void note_stops(const Key& key);
     void after_saving(const Key& key, std::function<void()> answer);

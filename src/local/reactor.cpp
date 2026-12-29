@@ -131,6 +131,7 @@ void Reactor::run() noexcept {
             busy = turn();
         }
         const auto now = Clock::now();
+        if (!running_) break; // spin が 0 だと、止める仕事の後にそのまま眠ってしまう
         if (busy) last_work = now;
         if (now - last_look >= kLookAround) {
             last_look = now;
@@ -147,6 +148,7 @@ void Reactor::run() noexcept {
     served_.clear();
     timers_.clear();
     poller_->stop_listening();
+    poller_->settle();
 }
 
 } // namespace celeritas::detail

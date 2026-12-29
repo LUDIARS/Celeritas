@@ -41,16 +41,15 @@ void Inbound::on_request(portus::ServiceFrame&& frame) {
     {
         const auto lock = brief_lock(mutex_);
         if (exchanges_.contains(frame.request_id)) return link_->close("使用中の requestId の重複");
+        // goaway と行き違いに届いた要求も、いつもどおりに答える。黙って捨てない
         if (!refusal &&
-            (draining_ || unanswered_ >= services_->max_unanswered ||
-             pending_ >= services_->max_pending)) {
+            (unanswered_ >= services_->max_unanswered || pending_ >= services_->max_pending)) {
             refusal = Refusal{
                 .code = operation->errors.busy, .retryable = true, .message = "too many requests"};
         }
         if (!refusal) {
             exchange = std::make_shared<Exchange>(frame.request_id, operation->errors);
             exchanges_.emplace(exchange->id, exchange);
-            last_accepted_id_ = exchange->id;
             ++unanswered_;
         }
     }
@@ -80,9 +79,14 @@ void Inbound::on_request(portus::ServiceFrame&& frame) {
     }
 }
 
-void Inbound::on_goaway(std::uint16_t, std::uint16_t) {
+void Inbound::on_quiet() {
     const auto lock = brief_lock(mutex_);
-    draining_ = true;
+    check_over();
+}
+
+/** mutex_ の中で、最後の答えを送った後に呼ぶ。畳む間に、相手の要求にどれも答え終えたか。 */
+void Inbound::check_over() const {
+    if (exchanges_.empty() && link_->peer_requests_over()) link_->peer_side_done();
 }
 
 std::optional<Refusal> Inbound::admit(const portus::ServiceRequestView& view,
@@ -109,7 +113,7 @@ void Inbound::run(Job& job) const noexcept {
             return void(job.reply.refuse(
                 {.code = operation.errors.unauthenticated, .message = "credential rejected"}));
         auto decoded = portus::cbor_decode(std::string_view(job.body).substr(job.params_at),
-                                           {.max_bytes = services_->max_frame_length});
+                                           {.max_bytes = portus::kServiceFrameMaxLogicalBody});
         if (!decoded.value || !decoded.value->is_object())
             return void(job.reply.refuse({.code = kTransportMalformed, .message = "bad params"}));
         // ハンドラの例外は unavailable にする。写しを残すのは、ハンドラが受け取った Reply
@@ -179,6 +183,7 @@ void Inbound::respond(const ExchangePtr& exchange, std::string_view body, PushSo
     }
     link_->send(Kind::response, exchange->id, body, !more);
     if (more) queue_push(exchange);
+    check_over();
 }
 
 void Inbound::refuse(const ExchangePtr& exchange, Refusal refusal) {
@@ -196,6 +201,21 @@ void Inbound::refuse(const ExchangePtr& exchange, Refusal refusal) {
     --unanswered_;
     retire(exchange, freed);
     link_->send(Kind::error, exchange->id, body, true);
+    check_over();
+}
+
+/**
+ * 取り出した続きは mutex_
+ * の中で送るので、ここまでに始めたものは送り切ってある。取り出しの最中の物は、 もう送らない
+ * (移った先の応答に入っている)。
+ */
+void Inbound::hand_off(const ExchangePtr& exchange) {
+    std::vector<std::shared_ptr<const PushSource>> freed;
+    const auto lock = brief_lock(mutex_);
+    if (exchange->stage != Stage::Pending) return;
+    --pending_;
+    retire(exchange, freed);
+    check_over();
 }
 
 void Inbound::release(const ExchangePtr& exchange) {
@@ -206,6 +226,7 @@ void Inbound::release(const ExchangePtr& exchange) {
     if (exchange->taking) return void(exchange->released = true);
     --pending_;
     retire(exchange, freed);
+    check_over();
 }
 
 void Inbound::wake(const ExchangePtr& exchange) {
@@ -224,7 +245,7 @@ void Inbound::queue_push(const ExchangePtr& exchange) {
     });
 }
 
-Inbound::ExchangePtr Inbound::next_woken() {
+std::optional<Inbound::Taken> Inbound::next_woken() {
     const auto lock = brief_lock(mutex_);
     pump_posted_ = false;
     while (!woken_.empty() && link_->buffered() < kPushLowWater) {
@@ -233,16 +254,16 @@ Inbound::ExchangePtr Inbound::next_woken() {
         exchange->queued = false;
         if (exchange->stage != Stage::Pending) continue;
         exchange->taking = true;
-        return exchange;
+        return Taken{.exchange = exchange, .source = exchange->source};
     }
-    return nullptr;
+    return std::nullopt;
 }
 
 /** I/O の糸。送信待ちに余裕がある間、続きのある要求から 1
  * つずつ順に送る。残りは、はけたときに呼ばれて続ける。 */
 void Inbound::pump() {
-    while (const auto exchange = next_woken()) {
-        const auto source = exchange->source;
+    while (const auto taken = next_woken()) {
+        const auto& [exchange, source] = *taken;
         std::optional<Push> push;
         try {
             push = (*source)();
@@ -264,6 +285,7 @@ void Inbound::pump() {
         if (finished) {
             --pending_;
             retire(exchange, freed);
+            check_over();
         } else if (push && !exchange->queued) {
             exchange->queued = true;
             woken_.push_back(exchange);

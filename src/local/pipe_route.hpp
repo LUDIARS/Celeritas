@@ -26,6 +26,7 @@ public:
     void start(std::shared_ptr<RouteSink> sink) override;
     bool write(std::string_view head, std::string_view body) override;
     void shut(const std::string& reason) override;
+    void leave(const std::string& reason) override;
     [[nodiscard]] std::size_t buffered() const override {
         return buffered_.load(std::memory_order_relaxed);
     }
@@ -37,7 +38,7 @@ public:
 
 private:
     void flush();
-    void finish(const std::string& reason);
+    void finish(const std::string& reason, bool sent_all = false);
 
     Reactor& reactor_;
     const std::shared_ptr<Pipe> pipe_;
@@ -47,6 +48,7 @@ private:
     std::string pending_;
     std::size_t pending_at_ = 0;
     bool flush_posted_ = false;
+    std::string leaving_; // 空でなければ、送り終えたら閉じる。その理由
     std::atomic<std::size_t> buffered_{0};
     std::atomic<bool> shut_{false};
 

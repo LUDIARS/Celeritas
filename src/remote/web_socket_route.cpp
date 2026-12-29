@@ -18,7 +18,10 @@ namespace {
 
 constexpr std::size_t kMaxHeadBytes = std::size_t{8} * 1024;
 constexpr int kNormalClose = 1000;
-constexpr int kHangUpMs = 1000;
+/** 閉じると伝えてから、相手が閉じるのを待つ長さ。 */
+constexpr std::chrono::milliseconds kHangUp{1000};
+/** 送り終えてから閉じるとき。遅い回線では、OS に渡した分が届くまでにかかる。 */
+constexpr std::chrono::milliseconds kHangUpAfterLeave{10000};
 
 /** メッセージが、wire v4 物理フレームちょうど 1 つか。 */
 bool holds_one_frame(std::string_view message) {
@@ -35,7 +38,8 @@ WebSocketRoute::WebSocketRoute(portus::EventLoop& loop, std::shared_ptr<portus::
       dialer_(dialer),
       max_frame_(max_frame),
       max_buffered_(max_buffered),
-      parser_(!dialer, max_frame) {}
+      parser_(!dialer, max_frame),
+      hang_up_after_(kHangUp) {}
 
 void WebSocketRoute::shake(std::string host_header, std::string target, Shaken shaken) {
     shaken_ = std::move(shaken);
@@ -50,6 +54,7 @@ void WebSocketRoute::shake(std::string host_header, std::string target, Shaken s
     conn_->set_on_drain([self] {
         self->unsent_.store(self->conn_->buffered());
         if (const auto sink = self->sink_) sink->on_drained();
+        self->leave_if_sent();
     });
     conn_->set_on_close([self] { self->on_conn_closed(); });
     conn_->start();
@@ -176,7 +181,7 @@ void WebSocketRoute::send_frame(Opcode opcode, std::string_view payload) {
 }
 
 bool WebSocketRoute::write(std::string_view head, std::string_view body) {
-    if (shut_.load()) return false;
+    if (shut_.load() || leaving_.load()) return false;
     std::string message;
     message.reserve(head.size() + body.size());
     message.append(head).append(body);
@@ -209,6 +214,21 @@ void WebSocketRoute::shut(const std::string& reason) {
     });
 }
 
+void WebSocketRoute::leave(const std::string& reason) {
+    if (leaving_.exchange(true)) return;
+    // 先に積んだ write の後に動く
+    loop_.post([self = shared_from_this(), reason] {
+        self->leave_reason_ = reason;
+        self->leave_if_sent();
+    });
+}
+
+void WebSocketRoute::leave_if_sent() {
+    if (leave_reason_.empty() || conn_->buffered() > 0) return;
+    hang_up_after_ = kHangUpAfterLeave;
+    shut(leave_reason_);
+}
+
 void WebSocketRoute::after(std::chrono::milliseconds delay, std::function<void()> task) {
     loop_.set_timer(static_cast<int>(delay.count()), std::move(task));
 }
@@ -219,10 +239,10 @@ void WebSocketRoute::fail(const std::string& reason) {
     hang_up();
 }
 
-/** 送り切ってから閉じる。閉じない相手は、少し待って切る。 */
+/** 送り切ってから閉じる。閉じない相手は、待って切る。 */
 void WebSocketRoute::hang_up() {
     conn_->end();
-    if (!conn_->closed()) loop_.set_timer(kHangUpMs, [conn = conn_] { conn->close(); });
+    if (!conn_->closed()) after(hang_up_after_, [conn = conn_] { conn->close(); });
 }
 
 void WebSocketRoute::on_conn_closed() {
