@@ -309,8 +309,7 @@ public:
         : port_(std::move(port)), me_(std::move(me)), only_me_(std::move(only_me)) {}
     ~PipePoller() override {
         stop_listening();
-        // 取り消した待ちの完了が全部届くまで、OVERLAPPED を手放せない
-        while (*outstanding_ > 0) wait(std::chrono::milliseconds(100));
+        settle();
     }
 
     bool listen(const std::string& name,
@@ -331,6 +330,11 @@ public:
         for (const auto& [number, one] : offers_)
             ::CancelIoEx(one->pipe.get(), &one->waiting.overlapped);
         accepted_ = nullptr;
+    }
+    /** 取り消した待ちの完了が全部届くまで、OVERLAPPED も管の番号も手放せない。番号が 1
+     * つでも残ると、 同じ名前では待ち受けられない。 */
+    void settle() override {
+        while (*outstanding_ > 0) wait(std::chrono::milliseconds(100));
     }
     Dialed dial(const std::string& name) override {
         const auto path = pipe_path(name);

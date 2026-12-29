@@ -148,6 +148,7 @@ void Reactor::run() noexcept {
     served_.clear();
     timers_.clear();
     poller_->stop_listening();
+    poller_->settle();
 }
 
 } // namespace celeritas::detail

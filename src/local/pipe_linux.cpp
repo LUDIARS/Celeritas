@@ -255,6 +255,7 @@ public:
         accepted_ = std::move(accepted);
         return watch(listener_, kListenerId);
     }
+    void settle() override {} // 閉じたときに、名前も番号も空いている
     void stop_listening() override {
         if (!path_.empty()) ::unlink(std::exchange(path_, {}).c_str());
         give_up();

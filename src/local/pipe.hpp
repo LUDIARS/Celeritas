@@ -89,6 +89,9 @@ public:
     [[nodiscard]] virtual bool listen(const std::string& name,
                                       std::function<void(std::shared_ptr<Pipe>)> accepted) = 0;
     virtual void stop_listening() = 0;
+    /** 閉じた管の後始末を済ませる。戻った後は、待ち受けていた名前を次の Node が使える。管を全部
+     * 閉じてから、最後に一度だけ呼ぶ。 */
+    virtual void settle() = 0;
     struct Dialed {
         std::shared_ptr<Pipe> pipe{};
         DialFailure failure = DialFailure::None;

@@ -94,6 +94,7 @@ void Outbound::leave_id(Lane& lane, std::uint16_t id, const Left& left) {
 
 void Outbound::drop_left(Lane& lane, std::uint16_t id) {
     const auto found = lane.left.find(id);
+    if (found == lane.left.end()) return;
     if (found->second.owed) --lane.owed;
     lane.left.erase(found);
     release_id(lane, id);

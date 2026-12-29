@@ -155,6 +155,14 @@ TEST_CASE("a name in use cannot be taken") {
     second.open(Route::Local);
 }
 
+TEST_CASE("a stopped node gives its name back before it is gone") {
+    Station first("beta");
+    first.open(Route::Local);
+    first.node->stop();
+    Station second("beta");
+    second.open(Route::Local);
+}
+
 TEST_CASE("options that cannot work are told at the start") {
     const auto error_with = [](const std::function<void(NodeOptions&)>& change) {
         Station station("beta");
