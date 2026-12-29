@@ -68,12 +68,13 @@ private:
     /** 要求 1 つの送り先。ChainDestination::connection
      * には、接続の番号ではなくこの要求だけの番号を使う (送信待ちと切断を、要求ごとに扱うため)。 */
     struct Slot {
-        explicit Slot(Reply given, std::string who)
-            : reply(std::move(given)), subject(std::move(who)) {}
+        Slot(Reply given, std::string who, Key of)
+            : reply(std::move(given)), subject(std::move(who)), chain(std::move(of)) {}
         Reply reply;
         std::string subject;
+        Key chain;
         std::deque<Push> queue;
-        bool closing = false; // queue を送ったら終わり
+        bool closing = false; // queue を送り終えたら、source が壊れて表から消える
         bool revoked = false; // 失効を知った。この後に積むのは、終わりの知らせだけ
     };
     using Output = portus::ChainHostOutput;
@@ -88,11 +89,12 @@ private:
     // ここから admit まで、錠の中で呼ぶ
     bool still_valid(const std::string& subject);
     void discard(const std::string& subject);
-    std::uint64_t open_slot(const Reply& reply, const Request& request);
+    std::uint64_t open_slot(const Reply& reply, const Request& request, Key chain);
     void close_slot(std::uint64_t number);
     void settle(Output& out);
     void deliver(portus::ChainOutgoing& frame, bool ends);
-    void hand_off(const portus::ChainDestination& to);
+    void hand_off(std::uint64_t number);
+    void replace_ending(const Key& chain);
     void finish_sending(const portus::ChainDestination& to);
     void note_stops(const Key& key);
     void after_saving(const Key& key, std::function<void()> answer);
@@ -144,6 +146,8 @@ private:
     ScreenDesk desk_;
     std::map<std::uint16_t, std::shared_ptr<const ChainEntrance>> for_screens_;
     std::map<std::uint64_t, Slot> slots_;
+    /** 終わりの続きを送り切っていない送り先 (closing)。台帳は、もう覚えていない。 */
+    std::map<Key, std::uint64_t> endings_;
     std::uint64_t last_number_ = 0;
     std::optional<std::int64_t> screens_due_; // 画面の利用者を次に確かめる時刻。居なければ空
     bool stopped_ = false;

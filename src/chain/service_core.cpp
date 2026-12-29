@@ -32,6 +32,10 @@ portus::ChainPeer peer_of(const Request& request) {
             .subject = request.caller.subject.value_or(std::string())};
 }
 
+portus::ChainKey key_of(const Request& request, const std::string& chain, const std::string& call) {
+    return {.service = request.caller.service, .chain = chain, .call = call};
+}
+
 } // namespace
 
 ServiceCore::ServiceCore(ChainServiceOptions options)
@@ -69,6 +73,7 @@ void ServiceCore::finish() {
     }
     // Reply と source が互いに持ち合ったまま残らないように、送り先を放す
     slots_.clear();
+    endings_.clear();
     held_.clear();
     desk_.shut();
     answer_screens(lock);
@@ -113,13 +118,18 @@ void ServiceCore::discard(const std::string& subject) {
 
 //---- 送り出し (錠の中)
 
-std::uint64_t ServiceCore::open_slot(const Reply& reply, const Request& request) {
-    slots_.emplace(++last_number_, Slot(reply, request.caller.subject.value_or(std::string())));
+std::uint64_t ServiceCore::open_slot(const Reply& reply, const Request& request, Key chain) {
+    slots_.emplace(++last_number_,
+                   Slot(reply, request.caller.subject.value_or(std::string()), std::move(chain)));
     return last_number_;
 }
 
 void ServiceCore::close_slot(std::uint64_t number) {
-    slots_.erase(number);
+    if (const auto found = slots_.find(number); found != slots_.end()) {
+        const auto ending = endings_.find(found->second.chain);
+        if (ending != endings_.end() && ending->second == number) endings_.erase(ending);
+        slots_.erase(found);
+    }
     host_.drop_connection(number);
 }
 
@@ -137,7 +147,7 @@ void ServiceCore::settle(Output& out) {
         // 行は、移った先の答えに入る
         for (const auto& to : batch.released) {
             const auto same = [&to](const auto& frame) { return frame.to == to; };
-            if (std::ranges::none_of(batch.frames, same)) hand_off(to);
+            if (std::ranges::none_of(batch.frames, same)) hand_off(to.connection);
         }
         for (auto& frame : batch.frames) {
             // 封筒が一つに収まらなければ、応答の後に残りが push で続く
@@ -176,6 +186,7 @@ void ServiceCore::deliver(portus::ChainOutgoing& frame, bool ends) {
         slot.reply.refuse(refusal(frame.error.value_or(ChainError::unavailable)));
         return close_slot(number);
     }
+    replace_ending(slot.chain);
     if (ends) {
         slot.reply.finish(std::move(frame.body));
         return close_slot(number);
@@ -184,11 +195,17 @@ void ServiceCore::deliver(portus::ChainOutgoing& frame, bool ends) {
     if (!slot.reply.pending(std::move(frame.body), source(number))) close_slot(number);
 }
 
-void ServiceCore::hand_off(const ChainDestination& to) {
-    const auto found = slots_.find(to.connection);
+void ServiceCore::hand_off(std::uint64_t number) {
+    const auto found = slots_.find(number);
     if (found == slots_.end()) return;
     found->second.reply.release();
-    close_slot(to.connection);
+    close_slot(number);
+}
+
+/** 終わったチェーンに、また答える。前の送り先へまだ送っていない終わりの続きは、この答えに入っている。
+ * 答えの後に送ると、相手がもう使い終えた番号に届くので、送るのをやめる。 */
+void ServiceCore::replace_ending(const Key& chain) {
+    if (const auto found = endings_.find(chain); found != endings_.end()) hand_off(found->second);
 }
 
 void ServiceCore::finish_sending(const ChainDestination& to) {
@@ -202,6 +219,7 @@ void ServiceCore::finish_sending(const ChainDestination& to) {
     }
     slot.queue.back().last = true;
     slot.closing = true;
+    endings_.insert_or_assign(slot.chain, to.connection);
 }
 
 PushSource ServiceCore::source(std::uint64_t number) {
@@ -230,9 +248,8 @@ std::optional<Push> ServiceCore::next_push(std::uint64_t number) {
     if (slot.queue.empty()) return std::nullopt;
     auto push = std::move(slot.queue.front());
     slot.queue.pop_front();
-    if (push.last) {
-        close_slot(number);
-    } else if (slot.queue.empty()) {
+    // 最後の物も、実際に送るまでは、後から来た要求の答えに譲りうる。送り先は、送り終えてから消える
+    if (!push.last && slot.queue.empty()) {
         host_.set_writable(number, true, now(), out);
         settle(out);
     }
@@ -403,7 +420,7 @@ portus::ChainAdmission ServiceCore::admit(const ChainEntrance& entrance, const R
 /** 錠の外。 */
 void ServiceCore::begin(const ChainEntrance& entrance, const Request& request,
                         const portus::ChainContext& context) {
-    const Key key{.service = request.caller.service, .chain = context.chain, .call = context.call};
+    const Key key = key_of(request, context.chain, context.call);
     try {
         entrance.begin(key, request);
     } catch (...) {
@@ -456,7 +473,8 @@ void ServiceCore::enter(const ChainEntrance& entrance, const Request& request, c
     portus::ChainAdmission admission;
     {
         const std::lock_guard lock(mutex_);
-        const auto number = open_slot(reply, request);
+        const auto number =
+            open_slot(reply, request, key_of(request, context.value->chain, context.value->call));
         Output out;
         admission = admit(entrance, request, *context.value, {.connection = number}, out);
         if (admission.kind == portus::ChainAdmission::Kind::refused) {
@@ -478,7 +496,8 @@ void ServiceCore::read(const Request& request, const Reply& reply) {
     }
     {
         const std::lock_guard lock(mutex_);
-        const auto number = open_slot(reply, request);
+        const auto number =
+            open_slot(reply, request, key_of(request, parsed.value->chain, parsed.value->call));
         Output out;
         if (const auto error =
                 host_.read(peer_of(request), *parsed.value, {.connection = number}, now(), out)) {
@@ -506,9 +525,7 @@ void ServiceCore::cancel(const Request& request, const Reply& reply) {
         if (!body) {
             reply.refuse(refusal(result.error.value_or(ChainError::unavailable)));
         } else {
-            after_saving({.service = request.caller.service,
-                          .chain = parsed.value->chain,
-                          .call = parsed.value->call},
+            after_saving(key_of(request, parsed.value->chain, parsed.value->call),
                          [reply, body = std::move(*body)] { reply.finish(body); });
         }
     }
