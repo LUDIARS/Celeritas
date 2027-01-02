@@ -2,6 +2,7 @@
 #include "testkit/chain_case.hpp"
 
 #include <atomic>
+#include "subject_transport.hpp"
 #include <future>
 
 using namespace celeritas;
@@ -12,15 +13,18 @@ using namespace std::chrono_literals;
 ROUTE_CASE("service chain rereads its own terminal after sibling authorization ends", route) {
     std::atomic<int> begins{0}, reads{0};
     std::atomic<bool> cancelled{false}, same_generation{false}, new_generation{false};
-    std::weak_ptr<const ConnectionState> original;
+    std::weak_ptr<const ConnectionState> original, recovered;
     std::mutex mutex;
     Notes progress;
+    SubjectTransport transport(route == Route::Local);
     Provider provider(route);
     provider.begin = [&, begin = provider.begin](const auto& key, const auto& req) {
         ++begins;
         begin(key, req);
     };
     auto& options = provider.station.options;
+    const bool shared = route == Route::Local && use_subject_shared_memory();
+    options.tuning.shared_memory = shared;
     options.verify = [&, verify = options.verify](const Credentials& c) {
         auto caller = verify(c);
         if (!caller) return caller;
@@ -29,6 +33,7 @@ ROUTE_CASE("service chain rereads its own terminal after sibling authorization e
         if (c.operation == portus::kReadChainOperation) {
             ++reads;
             new_generation = original.owner_before(c.connection) || c.connection.owner_before(original);
+            if (new_generation) recovered = c.connection;
         }
         if (c.operation == kWork) {
             same_generation = original.lock() == c.connection.lock() && c.connection_open();
@@ -43,6 +48,7 @@ ROUTE_CASE("service chain rereads its own terminal after sibling authorization e
     provider.open();
     Station client("alpha");
     client.options.local = false;
+    client.options.tuning.shared_memory = shared;
     client.node = Node::start(client.options).node;
     CHECK(client.node);
     const auto peer = route == Route::Local ? client.to(provider.station)
@@ -60,4 +66,11 @@ ROUTE_CASE("service chain rereads its own terminal after sibling authorization e
     CHECK(progress.until("ended") == "ended finished succeeded {\"scenes\":5}");
     CHECK(begins == 1);
     CHECK(progress.quiet());
+    if (route == Route::Local) {
+        client.close();
+        provider.station.close();
+        CHECK(transport.matches(shared));
+        CHECK(transport.observed_accept(original));
+        CHECK(transport.observed_accept(recovered));
+    }
 }

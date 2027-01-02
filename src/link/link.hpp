@@ -84,6 +84,7 @@ public:
     [[nodiscard]] std::size_t buffered() const { return local_posted_.load() + route_->buffered(); }
     void post(std::function<void()> task) { route_->post(std::move(task)); }
     [[nodiscard]] const PeerIdentity& peer() const { return peer_; }
+    [[nodiscard]] const ByteRoute& byte_route() const { return *route_; }
     [[nodiscard]] Route route() const { return route_->route(); }
     [[nodiscard]] std::size_t frame_budget() const {
         return route_->route() == Route::Local ? limits_.local_frame_budget

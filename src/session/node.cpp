@@ -1,6 +1,12 @@
 // Domain: session
 #include "node_core.hpp"
 
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+#include "connection_observer.hpp"
+#include "../local/pipe_route.hpp"
+#include "../local/ring_route.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <future>
@@ -298,6 +304,18 @@ void NodeCore::open(const std::shared_ptr<Link>& link, bool accepted) {
                 .closed = [this, session](const std::string& reason) { closed(session, reason); }});
     // 確かめてから表に載せるまでの間に失効した鍵は、recheck_peers には見えていない
     recheck(*link);
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+    if (auto* observer = connection_observer.load(); observer && link->generation()->open() &&
+        link->route() == Route::Local) {
+        const auto& route = link->byte_route();
+        const auto* ring = dynamic_cast<const RingRoute*>(&route);
+        const auto transport = ring ? ObservedTransport::ring :
+            (dynamic_cast<const PipeRoute*>(&route) ? ObservedTransport::pipe :
+                                                     ObservedTransport::unknown);
+        observer->opened(accepted, link->generation(), transport,
+                         ring ? ring->region_nonce() : std::string_view{});
+    }
+#endif
     outbound->attach(link);
 }
 

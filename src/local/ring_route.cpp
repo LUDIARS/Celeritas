@@ -94,6 +94,12 @@ void RingRoute::start(std::shared_ptr<RouteSink> sink) {
     reactor_.add(shared_from_this());
 }
 
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+std::string_view RingRoute::region_nonce() const {
+    return text_at(region_, kMagic.size(), RegionLayout::kNonceBytes);
+}
+#endif
+
 bool RingRoute::write(std::string_view head, std::string_view body) {
     const std::size_t payload_size = head.size() + body.size();
     if (payload_size < 5 || payload_size > portus::kServiceFrameMaxWireBytes) return false;

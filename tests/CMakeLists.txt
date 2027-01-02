@@ -27,3 +27,9 @@ target_compile_definitions(celeritas_version_test PRIVATE
 	CELERITAS_TEST_MAJOR=${PROJECT_VERSION_MAJOR} CELERITAS_TEST_MINOR=${PROJECT_VERSION_MINOR} CELERITAS_TEST_PATCH=${PROJECT_VERSION_PATCH})
 
 celeritas_add_test(subject subject_recovery_test.cpp)
+celeritas_register_test(subject_shared_memory celeritas_subject_test "[local]")
+celeritas_register_test(subject_transport_observation celeritas_subject_test "subject transport observation")
+set_tests_properties(celeritas.subject_local PROPERTIES
+    ENVIRONMENT "CELERITAS_TEST_SUBJECT_SHARED_MEMORY=0")
+set_tests_properties(celeritas.subject_shared_memory PROPERTIES
+    ENVIRONMENT "CELERITAS_TEST_SUBJECT_SHARED_MEMORY=1")

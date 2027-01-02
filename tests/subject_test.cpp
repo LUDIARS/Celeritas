@@ -7,6 +7,7 @@
 #include <portus/service_frame.hpp>
 
 #include <atomic>
+#include "subject_transport.hpp"
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -15,6 +16,8 @@
 
 namespace {
 using namespace celeritas;
+using celeritas::test::SubjectTransport;
+using celeritas::test::use_subject_shared_memory;
 using namespace std::chrono_literals;
 constexpr std::uint16_t bind_owner = 0x7f01, read_owner = 0x7f02, legacy = 0x7f03, denied = 0x7f04;
 constexpr std::uint16_t other = 0x7f08;
@@ -59,6 +62,14 @@ struct Fixture {
     std::atomic<bool> unavailable{false}, leak{false};
     std::atomic<std::shared_ptr<Barrier>> verify_gate, execute_gate, push_gate, response_gate, after_commit;
     const Route route;
+    SubjectTransport transport{route == Route::Local};
+
+    bool shared_memory() const { return route == Route::Local && use_subject_shared_memory(); }
+
+    void check_transport() const {
+        if (route != Route::Local) return;
+        CHECK(transport.matches(shared_memory()));
+    }
     const std::string name = test::local_name_of("subject-host");
     std::unique_ptr<Node> host;
 
@@ -155,12 +166,14 @@ struct Fixture {
         reply.finish(ok);
     }
 
-    explicit Fixture(Route selected) : route(selected) {
+    explicit Fixture(Route selected, std::chrono::milliseconds drain = NodeOptions{}.stop_drain) : route(selected) {
         NodeOptions s;
         s.workers = 2;
         s.connection.local_frame_budget = portus::kServiceBudgetTlsRecord;
         s.service = "server";
+        s.stop_drain = drain;
         s.local = route == Route::Local;
+        s.tuning.shared_memory = shared_memory();
         s.local_name = name;
         if (!s.local) s.remote = RemoteListener{"127.0.0.1", 0};
         s.identity = {server.certificate, server.private_key};
@@ -193,6 +206,7 @@ struct Fixture {
         c.stop_drain = 0ms;
         c.service = "client";
         c.local = false;
+        c.tuning.shared_memory = shared_memory();
         c.identity = {client.certificate, client.private_key};
         c.peer_check = [this](const PeerKey& k) -> std::optional<std::string> {
             if (k.sha256 == server_key) return "server";
@@ -211,13 +225,96 @@ struct Fixture {
     }
     Answer call(Node& n, std::uint16_t op, std::string proof = {}, std::uint16_t version = 1,
                 std::string service = "fixture-service") const {
-        return peer(n).call({.operation = op, .contract_version = version,
+        auto answer = peer(n).call({.operation = op, .contract_version = version,
                              .service_auth = std::move(service), .subject_auth = std::move(proof),
                              .params = ok}, 4s);
+        if (answer.body) check_transport();
+        return answer;
     }
 };
 
 bool blocked(const Answer& a) { return !a.body && a.refused && a.refused->code == denied; }
+
+namespace {
+using Transport = celeritas::detail::ObservedTransport;
+
+struct TransportProbe {
+    SubjectTransport tracker{false};
+    void add(bool side, std::string_view id, Transport route, std::string_view region = {},
+             bool observe = true) {
+        auto state = std::make_shared<ConnectionState>();
+        tracker.negotiated(side, state, id);
+        if (observe) tracker.opened(side, state, route, region);
+    }
+    void pair(std::string_view id, Transport route, std::string_view region = {}) {
+        add(true, id, route, region);
+        add(false, id, route, region);
+    }
+};
+}
+
+TEST_CASE("subject transport observation rejects fallback") {
+    TransportProbe shm;
+    CHECK(!shm.tracker.matches(true));
+    shm.add(true, "A", Transport::ring, "one");
+    CHECK(!shm.tracker.matches(true));
+    shm.add(false, "A", Transport::ring, "one");
+    CHECK(shm.tracker.matches(true));
+    CHECK(!shm.tracker.matches(false));
+    shm.add(true, "B", Transport::ring, "two");
+    CHECK(!shm.tracker.matches(true));
+    shm.add(false, "C", Transport::ring, "three");
+    CHECK(!shm.tracker.matches(true));
+    shm.add(true, "C", Transport::ring, "three");
+    shm.add(false, "B", Transport::ring, "two");
+    CHECK(shm.tracker.matches(true));
+    shm.pair("D", Transport::ring, "three");
+    CHECK(!shm.tracker.matches(true));
+    TransportProbe empty;
+    empty.pair("A", Transport::ring);
+    CHECK(!empty.tracker.matches(true));
+    TransportProbe pipe;
+    pipe.pair("A", Transport::pipe);
+    CHECK(pipe.tracker.matches(false));
+    CHECK(!pipe.tracker.matches(true));
+    pipe.add(true, "B", Transport::pipe);
+    CHECK(!pipe.tracker.matches(false));
+    pipe.add(false, "B", Transport::pipe);
+    CHECK(pipe.tracker.matches(false));
+    pipe.pair("C", Transport::ring, "mixed");
+    CHECK(!pipe.tracker.matches(false));
+    CHECK(!pipe.tracker.matches(true));
+    TransportProbe unknown;
+    unknown.pair("A", Transport::unknown);
+    CHECK(!unknown.tracker.matches(false));
+    auto state = std::make_shared<ConnectionState>();
+    TransportProbe duplicate;
+    duplicate.add(false, "A", Transport::pipe);
+    duplicate.tracker.negotiated(true, state, "A");
+    duplicate.tracker.opened(true, state, Transport::pipe, {});
+    CHECK(duplicate.tracker.matches(false));
+    duplicate.tracker.opened(true, state, Transport::pipe, {});
+    CHECK(!duplicate.tracker.matches(false));
+}
+
+TEST_CASE("subject transport observation rejects balanced IPC omissions") {
+    TransportProbe probe;
+    probe.pair("A", Transport::pipe);
+    probe.add(true, "B", Transport::pipe);
+    probe.add(false, "B", Transport::pipe, {}, false);
+    probe.add(true, "C", Transport::pipe, {}, false);
+    probe.add(false, "C", Transport::pipe);
+    CHECK(!probe.tracker.matches(false));
+}
+
+TEST_CASE("subject transport observation rejects unobserved SHM reconnect") {
+    TransportProbe probe;
+    probe.pair("A", Transport::ring, "one");
+    CHECK(probe.tracker.matches(true));
+    probe.add(true, "B", Transport::ring, "two", false);
+    probe.add(false, "B", Transport::ring, "two", false);
+    CHECK(!probe.tracker.matches(true));
+}
 
 ROUTE_CASE("bound subjects and concurrent workers", route) {
     Fixture f(route);
@@ -276,13 +373,17 @@ ROUTE_CASE("bound subjects and concurrent workers", route) {
     (void)two.get();
     check(closed, "wire closes while verification and another request wait");
     f.host->stop();
+    f.check_transport();
     check(f.calls == 2, "disconnected waiting and queued requests never reach owner handler");
 }
 
 struct Watch {
     std::promise<void> admitted;
     std::promise<int> terminal;
+    std::promise<void> leaving;
+    std::atomic<bool> leaving_seen{false};
     std::atomic<int> count{0};
+    std::atomic<bool> reconstructed{false};
     void finish(int n) {
         if (count.fetch_add(1) == 0) terminal.set_value(n);
     }
@@ -298,12 +399,17 @@ auto watch(const Peer& peer, std::uint16_t op) {
                        state->admitted.set_value();
                        return Next::Pending;
                    },
-                   .push = [state](const auto&) {
+                   .push = [state](const auto& body) {
+                       if (const auto* data = body.find("data"))
+                           state->reconstructed = data->as_string() == std::string(50000, 'x');
                        state->finish(1);
                        return Next::Finished;
                    },
                    .lost = [state](Lost why, const auto&) {
                        state->finish(why == Lost::Interrupted ? 2 : 3);
+                   },
+                   .leaving = [state] {
+                       if (!state->leaving_seen.exchange(true)) state->leaving.set_value();
                    }});
     CHECK(ready.wait_for(4s) == std::future_status::ready);
     return state;
@@ -346,7 +452,7 @@ void scenario(Fixture& f, Timing when, const char* label) {
             grant->deadline = 900;
             f.time = 500;
         }
-        f.mode = when == Timing::During ? 2 : 1;
+        f.mode = when == Timing::Valid ? 3 : (when == Timing::During ? 2 : 1);
     }
     CHECK(reply);
     reply->wake();
@@ -366,6 +472,7 @@ void scenario(Fixture& f, Timing when, const char* label) {
     }
     const bool sent = when == Timing::Valid || when == Timing::After;
     check(result(stream) == (sent ? 1 : 2), label);
+    if (when == Timing::Valid) check(stream->reconstructed, "full authorized push reconstructed");
     check(f.produced - created == (when == Timing::Before || when == Timing::Deadline ? 0 : 1),
           "checked before producer and before writing push");
     if (companion) {
@@ -392,6 +499,7 @@ ROUTE_CASE("delayed push commits at the writer", route) {
     scenario(f, Timing::Unavailable, "unavailable grant fails closed");
     scenario(f, Timing::After, "revoke after commitment cannot retract frame");
     f.host->stop();
+    f.check_transport();
     check(f.logged > 0 && !f.leak, "authorization exceptions and proof excluded from log");
 }
 
@@ -408,6 +516,9 @@ ROUTE_CASE("revoke before initial response writer", route) {
     auto answer = pending.get();
     check(!answer.body && answer.lost == Lost::NoAnswer && f.calls == 1,
           "execution committed but no unauthorized response");
+    n->stop();
+    f.host->stop();
+    f.check_transport();
 }
 ROUTE_CASE("later revoked chunks cannot complete a protected push", route) {
     Fixture f(route);
@@ -423,6 +534,28 @@ ROUTE_CASE("later revoked chunks cannot complete a protected push", route) {
     }
     check(result(stream) == 2 && f.writes == 2, "revocation at second chunk interrupts stream");
     n->stop();
+    f.host->stop();
+    f.check_transport();
+    CHECK(stream->count == 1);
+}
+ROUTE_CASE("authorized pending push drains after GOAWAY", route) {
+    Fixture f(route, 8s);
+    auto node = f.connect();
+    CHECK(f.call(*node, bind_owner).body);
+    const auto stream = watch(f.peer(*node), read_owner);
+    auto stopping = std::async(std::launch::async, [&] { f.host->stop(); });
+    CHECK(stream->leaving.get_future().wait_for(4s) == std::future_status::ready);
+    {
+        const std::lock_guard lock(f.mutex);
+        f.mode = 3;
+        f.delivery->wake();
+    }
+    CHECK(result(stream) == 1);
+    CHECK(stream->reconstructed);
+    CHECK(stopping.wait_for(4s) == std::future_status::ready);
+    stopping.get();
+    node->stop();
+    f.check_transport();
     CHECK(stream->count == 1);
 }
 } // namespace

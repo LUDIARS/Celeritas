@@ -36,6 +36,8 @@ public:
     /** TLS レコードの後ろに残った未読バイトを取り出す (IPC 経路切替時の取りこぼし防止)。 */
     [[nodiscard]] std::string take_leftover();
 
+    [[nodiscard]] std::string test_connection_id() const;
+
     [[nodiscard]] const portus::TlsPeer& peer() const { return *peer_; }
 
 private:
