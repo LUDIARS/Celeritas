@@ -173,7 +173,10 @@ void Station::close() {
 Peer Station::to(const Station& other) const {
     PeerAddress address{
         .service = other.options.service, .local_name = other.options.local_name, .url = {}};
-    if (other.route == Route::Remote) address.url = "wss://127.0.0.1:" + std::to_string(other.port);
+    if (other.route == Route::Remote) {
+        address.local = false;
+        address.url = "wss://127.0.0.1:" + std::to_string(other.port);
+    }
     return node->peer(address);
 }
 std::string Station::log_text() {
