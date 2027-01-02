@@ -54,6 +54,7 @@ public:
         std::atomic<bool> open{true};
         Stage stage = Stage::Unanswered;
         std::shared_ptr<const PushSource> source;
+        std::shared_ptr<const Authorize> grant;
         bool queued = false;   // woken_ に入っている
         bool taking = false;   // source を呼んでいる
         bool released = false; // 取り出しの間に手放された。取り出した物は送る
@@ -82,12 +83,13 @@ private:
         std::size_t params_at; // body の中の、params の始まり (最後まで続く)
         std::chrono::steady_clock::time_point received_at;
         Reply reply;
+        ExchangePtr exchange;
         std::string body{}; // 要求のフレーム。大きい params を写さないよう、そのまま持つ
     };
 
     std::optional<Refusal> admit(const portus::ServiceRequestView& view,
                                  const Operation*& operation) const;
-    void run(Job& job) const noexcept;
+    void run(Job& job) noexcept;
     [[nodiscard]] std::optional<Caller> verified(const Credentials& credentials) const noexcept;
     void queue_push(const ExchangePtr& exchange);
     void pump();
@@ -96,13 +98,15 @@ private:
     struct Taken {
         ExchangePtr exchange;
         std::shared_ptr<const PushSource> source;
+        std::shared_ptr<const Authorize> grant;
     };
     [[nodiscard]] std::optional<Taken> next_woken();
-    void retire(const ExchangePtr& exchange, std::vector<std::shared_ptr<const PushSource>>& freed);
+    void retire(const ExchangePtr& exchange, std::vector<std::shared_ptr<const void>>& freed);
     void check_over() const;
 
     const std::shared_ptr<const Services> services_;
     const std::shared_ptr<Link> link_;
+    const std::shared_ptr<const ConnectionState> connection_ = link_->generation();
     std::mutex mutex_; // 下の全部を守る
     std::unordered_map<std::uint16_t, ExchangePtr> exchanges_;
     std::deque<ExchangePtr> woken_;

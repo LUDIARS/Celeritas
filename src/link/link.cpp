@@ -70,15 +70,18 @@ void Link::open(Events events) {
     watch(limits_.ping_interval);
 }
 
-bool Link::send(Kind kind, std::uint16_t request_id, std::string_view body, bool end_stream) {
+bool Link::send(Kind kind, std::uint16_t request_id, std::string_view body, bool end_stream,
+                const WritePermit& permit) {
     if (body.size() > max_body()) return false;
     const auto frames =
         portus::encode_service_message(kind, request_id, body, end_stream, frame_budget());
     if (!frames) return false;
-    if (frames->size() == 1) return route_->write(frames->front(), {});
+    const auto write = [&](const std::string& wire) {
+        return permit ? route_->write_guarded(wire, permit) : route_->write(wire, {});
+    };
+    if (frames->size() == 1) return write(frames->front());
     const auto lock = brief_lock(split_mutex_);
-    return std::ranges::all_of(*frames,
-                               [this](const std::string& wire) { return route_->write(wire, {}); });
+    return std::ranges::all_of(*frames, write);
 }
 
 void Link::say_goaway(portus::ServiceGoawayReason reason) {
@@ -175,6 +178,7 @@ void Link::on_drained() {
 }
 
 void Link::on_closed(const std::string& reason) {
+    generation_->open_.store(false);
     reassembler_.reset();
     if (const auto events = std::exchange(events_, nullptr)) events->closed(reason);
 }

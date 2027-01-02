@@ -8,7 +8,13 @@ function(celeritas_add_test name)
 	target_include_directories(celeritas_${name}_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 	target_link_libraries(celeritas_${name}_test PRIVATE celeritas_test_support OpenSSL::SSL Lorica::contracts ludiars_cxx_usage ludiars_cxx_warnings)
 	celeritas_configure_target(celeritas_${name}_test)
-	celeritas_register_test(${name} celeritas_${name}_test)
+	if(name STREQUAL "subject")
+		foreach(route IN ITEMS local remote)
+			celeritas_register_test(subject_${route} celeritas_subject_test "[${route}]")
+		endforeach()
+	else()
+		celeritas_register_test(${name} celeritas_${name}_test)
+	endif()
 endfunction()
 
 celeritas_add_test(node node_refusal_test.cpp node_lost_test.cpp node_life_test.cpp)
@@ -19,3 +25,5 @@ celeritas_add_test(unit wire_split_test.cpp wire_id_test.cpp wire_goaway_test.cp
 celeritas_add_test(version)
 target_compile_definitions(celeritas_version_test PRIVATE
 	CELERITAS_TEST_MAJOR=${PROJECT_VERSION_MAJOR} CELERITAS_TEST_MINOR=${PROJECT_VERSION_MINOR} CELERITAS_TEST_PATCH=${PROJECT_VERSION_PATCH})
+
+celeritas_add_test(subject subject_recovery_test.cpp)

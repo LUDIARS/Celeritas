@@ -5,6 +5,9 @@
   "templateRules": [],
   "membership": [
     {
+      "pathPattern": "(^|/)tests/subject(?:_recovery)?_test[.]cpp$"
+    },
+    {
       "pathPattern": "(^|/)testkit/[^/]+$"
     },
     {

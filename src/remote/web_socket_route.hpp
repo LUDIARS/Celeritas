@@ -38,6 +38,7 @@ public:
 
     void start(std::shared_ptr<RouteSink> sink) override;
     bool write(std::string_view head, std::string_view body) override;
+    bool write_guarded(std::string_view frame, const WritePermit& permit) override;
     void shut(const std::string& reason) override;
     void leave(const std::string& reason) override;
     [[nodiscard]] std::size_t buffered() const override { return posted_.load() + unsent_.load(); }
@@ -48,6 +49,7 @@ public:
 private:
     enum class Stage : std::uint8_t { Tls, Upgrade, Open, Closed };
 
+    bool enqueue(std::string_view head, std::string_view body, WritePermit permit);
     void on_secure(const std::string& host_header, const std::string& target);
     void on_data(std::string_view data);
     bool on_request(std::size_t& consumed);
