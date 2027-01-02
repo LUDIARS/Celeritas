@@ -30,6 +30,8 @@ public:
     virtual void on_closed(const std::string& reason) = 0;
 };
 
+using WritePermit = std::function<bool()>;
+
 class ByteRoute {
 public:
     using Clock = std::chrono::steady_clock;
@@ -43,6 +45,12 @@ public:
     virtual void start(std::shared_ptr<RouteSink> sink) = 0;
     /** head と body を続けて送る。閉じているなら false。 */
     virtual bool write(std::string_view head, std::string_view body) = 0;
+    // WSS carries the decision through to the TLS writer. Link schedules
+    // local writes on the reactor before passing them to the local route.
+    virtual bool write_guarded(std::string_view, const WritePermit&) {
+        shut("authorization ended");
+        return false;
+    }
     /** すぐに切る。まだ渡せていない分は捨ててよい。 */
     virtual void shut(const std::string& reason) = 0;
     /** この後の write を断り、今までに受け取った分を相手へ渡し終えてから閉じる。待つ間の shut は、

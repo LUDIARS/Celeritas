@@ -55,6 +55,7 @@ public:
     void after(std::chrono::milliseconds delay, std::function<void()> task) override {
         reactor_.after(delay, std::move(task));
     }
+    [[nodiscard]] std::string_view region_nonce() const;
     [[nodiscard]] Route route() const override { return Route::Local; }
 
     bool serve() override;

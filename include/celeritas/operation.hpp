@@ -8,12 +8,13 @@
 //   - pending: 「続きがある」と答え、終わるまで push を送る。続きは PushSource から取り出す
 // 送る速さに合わせて取り出すので、相手が読むのを待つ間に起きた変化は、次の取り出しで一つにまとめられる。
 // 一つも答えずに Reply が無くなったら、その契約の unavailable を返す。
-// 接続が切れても、受けた仕事を止めない。Reply への答えは捨てられ、open() が false になる。
+// 切断後もサービス仕事と実行確定済みの仕事は継続する。未確定の本人付き要求は止める。
 #pragma once
 
 #include <celeritas/identity.hpp>
 #include <portus/json.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -25,10 +26,30 @@
 
 namespace celeritas {
 
+// Execute and each Write are independent authorization decisions.
+enum class SubjectUse { Execute, Produce, Queue, WriteResponse, WritePush };
+using Authorize = std::function<bool(SubjectUse)>;
+
 /** 検証した呼び出し元。 */
 struct Caller {
     std::string service{};                // サービスの code
     std::optional<std::string> subject{}; // 利用者の ID。利用者のいない要求では空
+    // Mandatory for a subject. Nonblocking linearizable decision against the
+    // current local grant, original deadline and revocation state. No Ct reentry.
+    Authorize authorize{};
+    // Upper bound derived from the original proof, never extended by refresh.
+    std::chrono::steady_clock::time_point authorized_until{};
+};
+
+namespace detail { class Link; }
+
+/** Receiver-local connection generation. References can outlive the wire. */
+class ConnectionState {
+public:
+    [[nodiscard]] bool open() const noexcept { return open_.load(); }
+private:
+    friend class detail::Link;
+    std::atomic_bool open_{true};
 };
 
 struct Credentials {
@@ -39,6 +60,12 @@ struct Credentials {
     std::string connected_key{};     // その公開鍵の SHA-256。資格が接続の鍵に結び付いているかを見る
     std::string service_auth{};      // 秘匿値。ログに出さない
     std::string subject_auth{};      // 秘匿値。ログに出さない。空なら利用者のいない要求
+    // Server-local identity of this inbound connection, never sent on the wire.
+    std::weak_ptr<const ConnectionState> connection{};
+    [[nodiscard]] bool connection_open() const noexcept {
+        const auto state = connection.lock();
+        return state && state->open();
+    }
 };
 
 /**
@@ -123,6 +150,7 @@ struct Operation {
     /** 例外で終わったら unavailable を返す (retryable は立てない)。 */
     std::function<void(Request&& request, Reply reply)> handle{};
     RunsOn runs_on = RunsOn::Worker;
+    bool requires_subject = false; // do not admit even verified service-only requests
 };
 
 } // namespace celeritas

@@ -16,6 +16,15 @@ constexpr std::size_t kLongestMessage = 256;
 constexpr std::size_t kMaxReceived = std::size_t{64} * 1024; // 確かめる前の相手から溜める量
 } // namespace
 
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+std::string Handshake::test_connection_id() const {
+    std::array<unsigned char, SSL3_RANDOM_SIZE> random{};
+    if (SSL_get_client_random(ssl_.get(), random.data(), random.size()) != random.size())
+        return {};
+    return {reinterpret_cast<const char*>(random.data()), random.size()};
+}
+#endif
+
 void Handshake::Free::operator()(ssl_st* ssl) const noexcept { SSL_free(ssl); }
 
 Handshake::Handshake(std::shared_ptr<const portus::TlsMutualContext> context)

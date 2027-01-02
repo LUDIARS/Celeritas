@@ -181,6 +181,14 @@ void WebSocketRoute::send_frame(Opcode opcode, std::string_view payload) {
 }
 
 bool WebSocketRoute::write(std::string_view head, std::string_view body) {
+    return enqueue(head, body, {});
+}
+
+bool WebSocketRoute::write_guarded(std::string_view frame, const WritePermit& permit) {
+    return enqueue(frame, {}, permit);
+}
+
+bool WebSocketRoute::enqueue(std::string_view head, std::string_view body, WritePermit permit) {
     if (shut_.load() || leaving_.load()) return false;
     std::string message;
     message.reserve(head.size() + body.size());
@@ -190,9 +198,15 @@ bool WebSocketRoute::write(std::string_view head, std::string_view body) {
         return false;
     }
     posted_.fetch_add(message.size());
-    loop_.post([self = shared_from_this(), message = std::move(message)] {
+    loop_.post([self = shared_from_this(), message = std::move(message), permit = std::move(permit)] {
         self->posted_.fetch_sub(message.size());
-        self->send_frame(Opcode::Binary, message);
+        if (self->stage_ != Stage::Open || self->conn_->closed()) return;
+        auto wire = portus::encode_frame(Opcode::Binary, message, self->dialer_);
+        // Commit one frame on this I/O loop. A denied frame and all following
+        // writes are discarded before any of their bytes reach TcpConn.
+        if (permit && !permit()) return self->fail("authorization ended");
+        self->conn_->write(std::move(wire));
+        self->unsent_.store(self->conn_->buffered());
         // write の中で送り切ると、TcpConn
         // は知らせない。積んだ分を見て送るのを控えた者がいるかもしれない
         if (const auto sink = self->sink_; sink && self->buffered() == 0) sink->on_drained();

@@ -130,7 +130,12 @@ Station::Station(const std::string& service, std::vector<std::string> known) {
         if (credentials.service_auth == "throw") throw std::runtime_error(kServiceSecret);
         if (credentials.service_auth != kServiceSecret) return std::nullopt;
         Caller caller{.service = credentials.connected_service, .subject = std::nullopt};
-        if (credentials.subject_auth == kPersonSecret) caller.subject = "person-1";
+        if (credentials.subject_auth == kPersonSecret) {
+            caller.subject = "person-1";
+            // Synthetic person proof. ChainHost separately checks subject_valid.
+            caller.authorized_until = std::chrono::steady_clock::now() + kUntilItComes;
+            caller.authorize = [](SubjectUse) { return true; };
+        }
         return caller;
     };
     options.log = [this](const std::string& line) {

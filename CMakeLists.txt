@@ -86,6 +86,7 @@ celeritas_configure_target(celeritas)
 ludiars_cxx_mark_warnings_compliant(celeritas)
 
 if(CELERITAS_BUILD_TESTS)
+	target_compile_definitions(celeritas PRIVATE CELERITAS_TEST_OBSERVE_CONNECTIONS)
 	enable_testing()
 	add_subdirectory(tests)
 	add_subdirectory(fuzz)

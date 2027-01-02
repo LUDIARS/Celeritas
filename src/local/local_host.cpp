@@ -5,6 +5,10 @@
 #include "pipe_route.hpp"
 #include "ring_route.hpp"
 
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+#include "../session/connection_observer.hpp"
+#endif
+
 #include <portus/crypto.hpp>
 
 #include <cstdint>
@@ -161,11 +165,19 @@ private:
         const auto& peer = handshake_.peer();
         auto route = std::make_shared<PipeRoute>(host_.reactor_, pipe_, host_.limits_.max_buffered,
                                                  std::move(leftover));
-        done(std::make_shared<Link>(
-                 std::move(route),
-                 PeerIdentity{.service = peer.name, .key = {.sha256 = peer.key_sha256}},
-                 host_.limits_),
-             {});
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+        const auto deliver = [this, &done](const std::shared_ptr<Link>& link, const std::string& reason) {
+            record_negotiated(*link);
+            done(link, reason);
+        };
+#else
+        const auto& deliver = done;
+#endif
+        deliver(std::make_shared<Link>(
+                    std::move(route),
+                    PeerIdentity{.service = peer.name, .key = {.sha256 = peer.key_sha256}},
+                    host_.limits_),
+                {});
     }
 
     void finish_shm(std::size_t ring_bytes) {
@@ -175,12 +187,27 @@ private:
         const auto& peer = handshake_.peer();
         auto route = std::make_shared<RingRoute>(host_.reactor_, pipe_, std::move(*region_),
                                                  ring_bytes, creator_, host_.limits_.max_buffered);
-        done(std::make_shared<Link>(
-                 std::move(route),
-                 PeerIdentity{.service = peer.name, .key = {.sha256 = peer.key_sha256}},
-                 host_.limits_),
-             {});
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+        const auto deliver = [this, &done](const std::shared_ptr<Link>& link, const std::string& reason) {
+            record_negotiated(*link);
+            done(link, reason);
+        };
+#else
+        const auto& deliver = done;
+#endif
+        deliver(std::make_shared<Link>(
+                    std::move(route),
+                    PeerIdentity{.service = peer.name, .key = {.sha256 = peer.key_sha256}},
+                    host_.limits_),
+                {});
     }
+
+#ifdef CELERITAS_TEST_OBSERVE_CONNECTIONS
+    void record_negotiated(const Link& link) const {
+        if (auto* observer = connection_observer.load())
+            observer->negotiated(creator_, link.generation(), handshake_.test_connection_id());
+    }
+#endif
 
     LocalHost& host_;
     const std::shared_ptr<Pipe> pipe_;

@@ -15,6 +15,7 @@
 #include "route.hpp"
 
 #include <celeritas/limits.hpp>
+#include <celeritas/operation.hpp>
 #include <portus/service_frame.hpp>
 
 #include <atomic>
@@ -58,7 +59,7 @@ public:
      * つだけになり、 決まりの 8 件を超えない。分割しないフレームは、間に入ってよい。
      */
     bool send(portus::ServiceFrameKind kind, std::uint16_t request_id, std::string_view body,
-              bool end_stream = true);
+              bool end_stream = true, const WritePermit& permit = {});
     /** goaway を送る。何度呼んでも、送るのは一度だけ。自分の新しい要求を止めてから呼ぶ。 */
     void say_goaway(portus::ServiceGoawayReason reason);
     /** 相手の goaway を受け、相手の要求で組み立て途中のものも無い。 */
@@ -71,14 +72,19 @@ public:
     void own_side_done() { part(kOwnDone); }
     /** peer_requests_over で、相手の要求にどれも答え終えた。 */
     void peer_side_done() { part(kPeerDone); }
-    void close(const std::string& reason) { route_->shut(reason); }
+    void close(const std::string& reason) {
+        generation_->open_.store(false);
+        route_->shut(reason);
+    }
+    [[nodiscard]] std::shared_ptr<const ConnectionState> generation() const { return generation_; }
     /** その番号の応答か push が、組み立て途中か。I/O の糸から呼ぶ。 */
     [[nodiscard]] bool receiving(std::uint16_t request_id) const {
         return reassembler_.assembling(portus::ServiceFrameKind::push, request_id);
     }
-    [[nodiscard]] std::size_t buffered() const { return route_->buffered(); }
+    [[nodiscard]] std::size_t buffered() const { return local_posted_.load() + route_->buffered(); }
     void post(std::function<void()> task) { route_->post(std::move(task)); }
     [[nodiscard]] const PeerIdentity& peer() const { return peer_; }
+    [[nodiscard]] const ByteRoute& byte_route() const { return *route_; }
     [[nodiscard]] Route route() const { return route_->route(); }
     [[nodiscard]] std::size_t frame_budget() const {
         return route_->route() == Route::Local ? limits_.local_frame_budget
@@ -104,11 +110,20 @@ private:
     void watch_chunks(std::chrono::milliseconds delay);
     void check_chunks();
     void part(unsigned what);
+    bool write(std::string_view frame, const WritePermit& permit = {});
+    void write_local(std::string_view frame, const WritePermit& permit);
+    void leave();
     [[nodiscard]] std::uint16_t next_ping_id() noexcept;
 
+    const std::shared_ptr<ConnectionState> generation_ = std::make_shared<ConnectionState>();
     const std::shared_ptr<ByteRoute> route_;
     const PeerIdentity peer_;
     const ConnectionLimits limits_;
+    // Serializes admission to the local writer. The writer never calls the
+    // authorizer with this mutex held.
+    std::mutex local_send_mutex_;
+    std::atomic<std::size_t> local_posted_{0};
+    bool local_leaving_ = false;
     std::mutex split_mutex_;              // 一つを分割したチャンクの列を、ほかの列と混ぜない
     std::atomic<unsigned> parting_{0};    // 畳むのに要る 4 つのうち、済んだもの
     std::atomic<bool> assembling_{false}; // 届いたものが、組み立て途中か、渡している最中
