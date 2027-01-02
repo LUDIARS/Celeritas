@@ -76,12 +76,58 @@ bool Link::send(Kind kind, std::uint16_t request_id, std::string_view body, bool
     const auto frames =
         portus::encode_service_message(kind, request_id, body, end_stream, frame_budget());
     if (!frames) return false;
-    const auto write = [&](const std::string& wire) {
-        return permit ? route_->write_guarded(wire, permit) : route_->write(wire, {});
-    };
-    if (frames->size() == 1) return write(frames->front());
+    if (frames->size() == 1) return write(frames->front(), permit);
     const auto lock = brief_lock(split_mutex_);
-    return std::ranges::all_of(*frames, write);
+    return std::ranges::all_of(*frames, [&](const auto& frame) { return write(frame, permit); });
+}
+
+bool Link::write(std::string_view frame, const WritePermit& permit) {
+    if (route() == Route::Remote)
+        return permit ? route_->write_guarded(frame, permit) : route_->write(frame, {});
+
+    const auto lock = brief_lock(local_send_mutex_);
+    if (!generation_->open() || local_leaving_) return false;
+    if (!permit && local_posted_.load() == 0) return route_->write(frame, {});
+    const auto pending = buffered();
+    if (pending > limits_.max_buffered || frame.size() > limits_.max_buffered - pending) {
+        close("相手が読まない");
+        return false;
+    }
+    // The handler may still hold locks used by the authorizer. Perform the
+    // check on the reactor, before committing the frame to the pipe or ring.
+    auto work = [weak = weak_from_this(), wire = std::string(frame), permit] {
+        if (auto self = weak.lock()) self->write_local(wire, permit);
+    };
+    local_posted_.fetch_add(frame.size());
+    try {
+        route_->post(std::move(work));
+    } catch (...) {
+        local_posted_.fetch_sub(frame.size());
+        close("送信待ちを記録できない");
+        return false;
+    }
+    return true;
+}
+
+void Link::write_local(std::string_view frame, const WritePermit& permit) {
+    bool authorized = false;
+    try {
+        authorized = generation_->open() && (!permit || permit());
+    } catch (...) {
+        // Authorization errors carry no diagnostic on the wire.
+    }
+    {
+        const auto lock = brief_lock(local_send_mutex_);
+        local_posted_.fetch_sub(frame.size());
+        if (!generation_->open()) return;
+        if (!authorized) return close("authorization ended");
+        try {
+            if (!route_->write(frame, {})) return close("送信できない");
+        } catch (...) {
+            return close("送信できない");
+        }
+    }
+    if (buffered() == 0) on_drained();
 }
 
 void Link::say_goaway(portus::ServiceGoawayReason reason) {
@@ -90,7 +136,7 @@ void Link::say_goaway(portus::ServiceGoawayReason reason) {
         portus::encode_service_goaway({.last_accepted_id = last_accepted_id_.load(),
                                        .reason_code = static_cast<std::uint16_t>(reason)});
     if (const auto wire = portus::encode_service_frame(Kind::goaway, 0, body, true))
-        route_->write(*wire, {});
+        write(*wire);
 }
 
 /** 4 つが揃った 1 回だけ、閉じる。 */
@@ -98,7 +144,7 @@ void Link::part(unsigned what) {
     constexpr unsigned kAll = kSaid | kHeard | kOwnDone | kPeerDone;
     const auto before = parting_.fetch_or(what);
     if ((before | what) != kAll || before == kAll) return;
-    route_->leave("goaway を返し合い、両方向を終えた");
+    leave();
     // 相手が読まなければ、渡し終わらない
     route_->post([weak = weak_from_this()] {
         const auto self = weak.lock();
@@ -106,6 +152,20 @@ void Link::part(unsigned what) {
         self->route_->after(self->limits_.pong_timeout, [weak] {
             if (const auto late = weak.lock()) late->close("畳む間に、相手が読まない");
         });
+    });
+}
+
+void Link::leave() {
+    static constexpr auto reason = "goaway を返し合い、両方向を終えた";
+    if (route() == Route::Remote) return route_->leave(reason);
+
+    const auto lock = brief_lock(local_send_mutex_);
+    local_leaving_ = true;
+    if (local_posted_.load() == 0) return route_->leave(reason);
+    // Preserve the same order for guarded frames, GOAWAY and the close.
+    route_->post([weak = weak_from_this()] {
+        if (auto self = weak.lock(); self && self->generation_->open())
+            self->route_->leave(reason);
     });
 }
 

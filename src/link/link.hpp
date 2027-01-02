@@ -81,7 +81,7 @@ public:
     [[nodiscard]] bool receiving(std::uint16_t request_id) const {
         return reassembler_.assembling(portus::ServiceFrameKind::push, request_id);
     }
-    [[nodiscard]] std::size_t buffered() const { return route_->buffered(); }
+    [[nodiscard]] std::size_t buffered() const { return local_posted_.load() + route_->buffered(); }
     void post(std::function<void()> task) { route_->post(std::move(task)); }
     [[nodiscard]] const PeerIdentity& peer() const { return peer_; }
     [[nodiscard]] Route route() const { return route_->route(); }
@@ -109,12 +109,20 @@ private:
     void watch_chunks(std::chrono::milliseconds delay);
     void check_chunks();
     void part(unsigned what);
+    bool write(std::string_view frame, const WritePermit& permit = {});
+    void write_local(std::string_view frame, const WritePermit& permit);
+    void leave();
     [[nodiscard]] std::uint16_t next_ping_id() noexcept;
 
     const std::shared_ptr<ConnectionState> generation_ = std::make_shared<ConnectionState>();
     const std::shared_ptr<ByteRoute> route_;
     const PeerIdentity peer_;
     const ConnectionLimits limits_;
+    // Serializes admission to the local writer. The writer never calls the
+    // authorizer with this mutex held.
+    std::mutex local_send_mutex_;
+    std::atomic<std::size_t> local_posted_{0};
+    bool local_leaving_ = false;
     std::mutex split_mutex_;              // 一つを分割したチャンクの列を、ほかの列と混ぜない
     std::atomic<unsigned> parting_{0};    // 畳むのに要る 4 つのうち、済んだもの
     std::atomic<bool> assembling_{false}; // 届いたものが、組み立て途中か、渡している最中

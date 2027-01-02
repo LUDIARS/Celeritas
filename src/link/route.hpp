@@ -45,10 +45,9 @@ public:
     virtual void start(std::shared_ptr<RouteSink> sink) = 0;
     /** head と body を続けて送る。閉じているなら false。 */
     virtual bool write(std::string_view head, std::string_view body) = 0;
-    // Local transports commit at admission into their byte stream. WSS
-    // overrides this to carry the decision to the asynchronous TLS writer.
-    virtual bool write_guarded(std::string_view frame, const WritePermit& permit) {
-        if (permit()) return write(frame, {});
+    // WSS carries the decision through to the TLS writer. Link schedules
+    // local writes on the reactor before passing them to the local route.
+    virtual bool write_guarded(std::string_view, const WritePermit&) {
         shut("authorization ended");
         return false;
     }

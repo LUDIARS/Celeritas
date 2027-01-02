@@ -89,3 +89,46 @@ TEST_CASE("a connection low on numbers is replaced, and keeps what is under way"
     }
     CHECK_EQ(line.route->reason(), kFolded);
 }
+
+TEST_CASE("local guarded replies wait for the writer and keep response and GOAWAY order") {
+    Asking asking;
+    Line line(asking.outbound);
+    bool caller_finished = false;
+    int decisions = 0;
+    CHECK(line.link->send(Kind::response, 1, kEmptyMap, true, [&] {
+        ++decisions;
+        return caller_finished;
+    }));
+    CHECK_EQ(decisions, 0);
+    CHECK(line.link->buffered() > 0);
+    CHECK(line.link->send(Kind::response, 2, kEmptyMap));
+    line.link->say_goaway(portus::ServiceGoawayReason::planned_stop);
+    line.link->own_side_done();
+    CHECK(told_by(*line.route).empty());
+
+    caller_finished = true;
+    line.route->deliver(goaway(1));
+    CHECK_EQ(decisions, 1);
+    CHECK_EQ(told_by(*line.route), " response1. response2. goaway"s);
+    CHECK_EQ(line.link->buffered(), std::size_t{0});
+    CHECK(line.route->left_gently());
+}
+
+TEST_CASE("a revoked local fragment and the following writes stay off the connection") {
+    Asking asking;
+    Line line(asking.outbound);
+    int decisions = 0;
+    CHECK(line.link->send(Kind::push, 1, std::string(4000, 'x'), true,
+                          [&] { return ++decisions == 1; }));
+    CHECK(line.link->send(Kind::response, 2, kEmptyMap));
+    CHECK_EQ(decisions, 0);
+    CHECK(line.route->sent().empty());
+
+    line.route->settle();
+    const auto expected = split(Kind::push, 1, 4000);
+    CHECK_EQ(line.route->sent(), expected.front());
+    CHECK_EQ(decisions, 2);
+    CHECK(!line.route->reason().empty());
+    CHECK(!line.link->generation()->open());
+    CHECK_EQ(line.link->buffered(), std::size_t{0});
+}
